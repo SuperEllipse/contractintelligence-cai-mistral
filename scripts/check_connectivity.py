@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import tempfile
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-import boto3
 import httpx
-from botocore.config import Config
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -74,26 +73,51 @@ def _impala(role: str) -> str:
     return "SELECT 1"
 
 
-def _s3() -> str:
-    settings = get_settings()
-    kwargs: dict[str, Any] = {
-        "region_name": settings.aws_default_region,
-        "aws_access_key_id": settings.aws_access_key_id,
-        "aws_secret_access_key": settings.aws_secret_access_key,
-    }
-    if settings.s3_endpoint_url:
-        kwargs["endpoint_url"] = settings.s3_endpoint_url
-        kwargs["config"] = Config(s3={"addressing_style": "path"})
-    client = boto3.client("s3", **kwargs)
-    client.head_bucket(Bucket=settings.s3_bucket)
-    key = f"{settings.s3_prefix.rstrip('/')}/.connectivity-{uuid.uuid4().hex}"
-    client.put_object(Bucket=settings.s3_bucket, Key=key, Body=b"connectivity-check")
+def _hdfs_dfs(*args: str) -> None:
+    command = ["hdfs", "dfs", *args]
     try:
-        client.delete_object(Bucket=settings.s3_bucket, Key=key)
-    except Exception:
-        print(f"FAIL S3 cleanup: delete test object {key!r} by hand")
-        raise
-    return "head bucket and put/delete object"
+        subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "hdfs not found -> start the session with the Spark add-on"
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("hdfs dfs command timed out after 120 seconds") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "no command output").strip()
+        if "permission denied" in detail.lower():
+            raise RuntimeError(
+                "permission denied -> Ranger/IDBroker grant on the path"
+            ) from exc
+        raise RuntimeError(f"hdfs dfs command failed: {detail}") from exc
+
+
+def _data_lake() -> str:
+    settings = get_settings()
+    raw_path = settings.contracts_raw_path
+    if not raw_path or not raw_path.endswith("/"):
+        raise RuntimeError("CONTRACTS_RAW_PATH must be set and end with '/'")
+
+    target = f"{raw_path}.connectivity-{uuid.uuid4().hex}"
+    _hdfs_dfs("-mkdir", "-p", raw_path)
+    uploaded = False
+    try:
+        with tempfile.NamedTemporaryFile() as test_file:
+            test_file.write(b"connectivity-check")
+            test_file.flush()
+            _hdfs_dfs("-put", "-f", test_file.name, target)
+            uploaded = True
+        _hdfs_dfs("-ls", target)
+    finally:
+        if uploaded:
+            _hdfs_dfs("-rm", "-f", target)
+    return "mkdir, put, ls, and rm"
 
 
 def _health_url(mcp_url: str) -> str:
@@ -137,14 +161,9 @@ def main() -> int:
             lambda: _impala("writer"),
         ),
         _run(
-            "S3",
-            (
-                "S3_BUCKET",
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "AWS_DEFAULT_REGION",
-            ),
-            _s3,
+            "Data lake",
+            ("CONTRACTS_RAW_PATH",),
+            _data_lake,
         ),
     ]
     if os.getenv("MCP_PUBLIC_URL"):

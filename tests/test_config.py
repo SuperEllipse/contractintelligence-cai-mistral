@@ -29,3 +29,33 @@ def test_settings_for_validates_only_requested_component(
 
     assert settings.impala_host == "impala.example"
     assert settings.impala_port == 443
+
+
+def test_app_requires_contracts_raw_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in {
+        "IMPALA_HOST": "impala.example",
+        "IMPALA_WRITER_USER": "writer",
+        "IMPALA_WRITER_PASSWORD": "secret",
+        "MISTRAL_API_KEY": "mistral-key",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("CONTRACTS_RAW_PATH", raising=False)
+
+    with pytest.raises(ConfigurationError, match="CONTRACTS_RAW_PATH"):
+        settings_for("app")
+
+
+def test_contracts_raw_path_must_end_with_slash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in {
+        "IMPALA_HOST": "impala.example",
+        "IMPALA_WRITER_USER": "writer",
+        "IMPALA_WRITER_PASSWORD": "secret",
+        "MISTRAL_API_KEY": "mistral-key",
+        "CONTRACTS_RAW_PATH": "s3a://bucket/contracts/raw",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ConfigurationError, match="must end with '/'"):
+        settings_for("app")

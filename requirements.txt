@@ -2,9 +2,8 @@
 mcp==1.30.0
 mistralai==3.9.0
 
-# Cloudera, object storage, and configuration
+# Cloudera and configuration
 impyla==0.24.0
-boto3==1.44.15
 python-dotenv==1.2.4
 
 # Web application

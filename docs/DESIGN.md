@@ -23,7 +23,7 @@ the apps). Mistral reads the document and reasons (OCR, extraction, agent, model
 | --- | --- | --- |
 | 0 | Vendor and invoice tables already exist in Iceberg | `seed/` job |
 | 1 | Analyst uploads a contract PDF in the web app | `app/` |
-| 2 | PDF stored in S3 (`raw/`); Mistral OCR reads it; Mistral Large extracts terms as JSON; analyst reviews and confirms; rows written to Iceberg | `app/` backend |
+| 2 | PDF stored in the data lake (`CONTRACTS_RAW_PATH`, Ranger-governed); Mistral OCR reads it; Mistral Large extracts terms as JSON; analyst reviews and confirms; rows written to Iceberg | `app/` backend |
 | 3 | Analyst asks a question; backend starts a conversation with the Mistral agent; the agent calls the MCP server's tools; the tools run SQL on Impala | `app/` → Mistral → `mcp_server/` → Impala |
 | 4 | Answer returned with figures, clauses and the SQL used | `app/` |
  
@@ -51,11 +51,17 @@ Never reuse one for the other.
   `TransportSecuritySettings(enable_dns_rebinding_protection=False)`.
 - For Mistral to reach an Application, the Application must have **unauthenticated
   access** enabled. Our own `MCP_API_KEY` check replaces Workbench sign-in.
-Not yet verified (first run will tell): Impala access from Cloudera AI with impyla, and
-S3 writes from Cloudera AI with boto3. `scripts/check_connectivity.py` checks both.
+Verified 30 Nov 2026: data lake writes with `hdfs dfs -put` to `CONTRACTS_RAW_PATH` from a
+session with the Spark add-on. Not yet verified: Impala access from Cloudera AI with impyla.
+`scripts/check_connectivity.py` checks both.
+
+Data lake storage decision: PDFs are written through Cloudera's Hadoop file system client,
+governed by Ranger and IDBroker, not with AWS keys. The demo writes to
+`s3a://go01-demo/user/vishr/data/contracts-demo/raw/`; a private cloud deployment changes only the path
+(`ofs://...` for Ozone).
  
 Development setup: Cursor runs over SSH inside a Cloudera AI Workbench session, so live
-checks (Impala, S3, Mistral) run during the build. Config loads real env vars first, then
+checks (Impala, data lake, Mistral) run during the build. Config loads real env vars first, then
 `/home/cdsw/.env` (gitignored) as a fallback for the SSH shell.
  
 ## 4. Repository layout (one Cloudera AI project, two Applications, one job)
@@ -104,7 +110,7 @@ cai-mistralstudio-mcp/
       vendor/                   # react, react-dom, babel-standalone, marked (vendored)
     start_app.py                # launcher (subprocess uvicorn)
   scripts/
-    check_connectivity.py       # Mistral, Impala reader/writer, S3, MCP URL
+    check_connectivity.py       # Mistral, Impala reader/writer, data lake path, MCP URL
     vendor_frontend.sh          # downloads pinned frontend libs into app/frontend/vendor
   tests/                        # pytest, offline (mocks); live checks are scripts
 ```
@@ -135,9 +141,7 @@ Cloudera AI deployment:
 | `MISTRAL_AGENT_MODEL` | agent | `mistral-large-4` |
 | `MISTRAL_EXTRACT_MODEL` | app | `mistral-large-4` |
 | `MISTRAL_OCR_MODEL` | app | `mistral-ocr-latest` |
-| `S3_BUCKET` / `S3_PREFIX` | app | prefix default `raw/` |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` | app | IAM user scoped to the bucket. In private cloud: Ozone S3 gateway via `S3_ENDPOINT_URL` |
-| `S3_ENDPOINT_URL` | app | optional; set for Ozone or MinIO |
+| `CONTRACTS_RAW_PATH` | app | data lake folder for PDFs, e.g. `s3a://go01-demo/user/vishr/data/contracts-demo/raw/`. Private cloud: `ofs://<ozone-service>/<volume>/<bucket>/contracts-demo/raw/`. No cloud keys: access is the workload user via IDBroker + Ranger |
  
 ## 6. Data model (database `contracts_demo`, Iceberg v2, created through Impala)
  
@@ -317,15 +321,26 @@ Backend: FastAPI, one process, serves the API and the static frontend.
  
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| GET | `/api/health` | checks Impala (writer), Mistral (`/v1/models`), S3 (head bucket), agent id; each `{ok, detail}` |
+| GET | `/api/health` | checks Impala (writer), Mistral (`/v1/models`), data lake (`hdfs dfs -ls CONTRACTS_RAW_PATH`), agent id; each `{ok, detail}` |
 | GET | `/api/contracts` | contracts currently loaded (`contract_ref, vendor_name, start_date, end_date, extracted_at`) |
-| POST | `/api/contracts/upload` | multipart PDF → store in S3 → OCR → extract → returns `{upload_id, s3_uri, extraction, warnings, pages}`; extraction kept server-side under `upload_id` (in-memory dict + `./uploads/<id>.json`) |
+| POST | `/api/contracts/upload` | multipart PDF → store in the data lake → OCR → extract → returns `{upload_id, storage_uri, extraction, warnings, pages}`; extraction kept server-side under `upload_id` (in-memory dict + `./uploads/<id>.json`) |
 | POST | `/api/contracts/{upload_id}/confirm` | body = (possibly edited) extraction → validate → delete + insert for that `contract_ref` → `{rows_written}` |
 | POST | `/api/ask` | `{question, conversation_id?}` → start or append conversation with the agent → `{answer_markdown, conversation_id, tool_calls: [{name, arguments, sql?}]}` |
  
 Ingestion details:
-- `storage.py`: boto3 `put_object` to `s3://$S3_BUCKET/$S3_PREFIX<contract_ref or upload_id>.pdf`;
-  honours `S3_ENDPOINT_URL` (Ozone/MinIO, path-style).
+- `storage.py`: write the PDF to a temp file, then
+  `hdfs dfs -put -f <tmp> $CONTRACTS_RAW_PATH<contract_ref or upload_id>.pdf` via
+  `subprocess.run([...], check=True, capture_output=True, timeout=120)` (list args, never a
+  shell string); `hdfs dfs -mkdir -p` the folder once. This uses Cloudera's data lake access
+  (workload identity, IDBroker, Ranger), the same as Spark; no cloud keys, no boto3. The same
+  code works with `ofs://` on private cloud. Requires the Hadoop client in the runtime
+  (Cloudera AI Spark add-on) for the session, job and `contract-intel` Application.
+  The Application runs as the user who created it, so `CONTRACTS_RAW_PATH` must be writable
+  by that user (the demo uses the owner's home folder `/user/<user>/...`).
+  Verified 30 Nov 2026: put/ls/rm on the demo path works from a session with the Spark
+  add-on. Each `hdfs dfs` call takes about 5-8 s (JVM start + Knox/IDBroker), so use one
+  `-put` per upload (no separate -ls/-mkdir on the hot path; mkdir once at startup), a 120 s
+  timeout, and ignore the harmless WARN lines (MetricsConfig, establish.timeout) in stderr.
 - `ocr.py`: `client.ocr.process(model=MISTRAL_OCR_MODEL, document={"type": "document_url",
   "document_url": "data:application/pdf;base64,<b64>"})` → list of `(page_index, markdown)`.
 - `extract.py`: `client.chat.complete(model=MISTRAL_EXTRACT_MODEL, temperature=0,
@@ -339,7 +354,7 @@ Ingestion details:
   f-string SQL.
 Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 `app/frontend/vendor/`, no CDN at runtime), plus `marked` for rendering answers.
-- Header "Contract Intelligence · Cloudera × Mistral"; health dots (Impala, Mistral, S3, Agent).
+- Header "Contract Intelligence · Cloudera × Mistral"; health dots (Impala, Mistral, Data lake, Agent).
 - Tab **Upload contract**: drag-and-drop PDF → step indicator (Storing in data lake → Reading
   with Mistral OCR → Extracting terms with Mistral Large) → review panel: header fields,
   editable rate table, clauses (collapsible), warnings → **Confirm and save to Iceberg** →

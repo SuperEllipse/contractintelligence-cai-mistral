@@ -45,12 +45,7 @@ class Settings:
     mistral_agent_model: str
     mistral_extract_model: str
     mistral_ocr_model: str
-    s3_bucket: str | None
-    s3_prefix: str
-    aws_access_key_id: str | None
-    aws_secret_access_key: str | None
-    aws_default_region: str | None
-    s3_endpoint_url: str | None
+    contracts_raw_path: str | None
 
 
 _DEFAULTS = {
@@ -64,7 +59,6 @@ _DEFAULTS = {
     "MISTRAL_AGENT_MODEL": "mistral-large-4",
     "MISTRAL_EXTRACT_MODEL": "mistral-large-4",
     "MISTRAL_OCR_MODEL": "mistral-ocr-latest",
-    "S3_PREFIX": "raw/",
 }
 
 _REQUIRED = {
@@ -89,10 +83,7 @@ _REQUIRED = {
         "IMPALA_WRITER_USER",
         "IMPALA_WRITER_PASSWORD",
         "MISTRAL_API_KEY",
-        "S3_BUCKET",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_DEFAULT_REGION",
+        "CONTRACTS_RAW_PATH",
     ),
 }
 
@@ -139,4 +130,6 @@ def settings_for(
     settings = get_settings()
     if component == "mcp" and len(settings.mcp_api_key or "") < 32:
         raise ConfigurationError("MCP_API_KEY must be at least 32 characters")
+    if component == "app" and not (settings.contracts_raw_path or "").endswith("/"):
+        raise ConfigurationError("CONTRACTS_RAW_PATH must end with '/'")
     return settings
