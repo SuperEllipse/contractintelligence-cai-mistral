@@ -1,0 +1,13 @@
+R
+node_modules
+*.pyc
+__pycache__
+.*
+!.gitignore
+!.experiments
+!.project-metadata.yaml
+!.env.example
+CURSOR_PROMPTS.md
+.pytest_cache/
+uploads/
+*.log
