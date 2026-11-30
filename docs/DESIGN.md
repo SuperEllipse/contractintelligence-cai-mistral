@@ -1,24 +1,24 @@
 # Contract Intelligence: Cloudera + Mistral — Design (build version)
- 
+
 Status: build-ready, 30 Nov 2026. This file is the single source of truth for the code.
 If code and this file disagree, this file wins; update it first, then the code.
- 
+
 ## 1. What we are building
- 
+
 A demo for an Oil & Gas operator's **contracts department** (the buyer side of oilfield
 service contracts). A contracts analyst uploads a vendor contract PDF and asks:
- 
+
 > "How much has Meridian Drilling overbilled us against the contract rates?"
- 
+
 A **Mistral Studio agent** answers by querying governed **Iceberg** tables in Cloudera
 through an **MCP server** hosted as a Cloudera AI Application. The answer: a total, a
 breakdown by overbilling pattern, the affected invoices, and the contract clause behind each.
- 
+
 Better-together message: Cloudera holds, governs and serves the data (Iceberg, Impala,
 the apps). Mistral reads the document and reasons (OCR, extraction, agent, models).
- 
+
 ## 2. Flow
- 
+
 | Step | What happens | Component |
 | --- | --- | --- |
 | 0 | Vendor and invoice tables already exist in Iceberg | `seed/` job |
@@ -26,13 +26,14 @@ the apps). Mistral reads the document and reasons (OCR, extraction, agent, model
 | 2 | PDF stored in the data lake (`CONTRACTS_RAW_PATH`, Ranger-governed); Mistral OCR reads it; Mistral Large extracts terms as JSON; analyst reviews and confirms; rows written to Iceberg | `app/` backend |
 | 3 | Analyst asks a question; backend starts a conversation with the Mistral agent; the agent calls the MCP server's tools; the tools run SQL on Impala | `app/` → Mistral → `mcp_server/` → Impala |
 | 4 | Answer returned with figures, clauses and the SQL used | `app/` |
- 
+
 Two credentials, two directions:
 - `MISTRAL_API_KEY`: Cloudera → Mistral (OCR, extraction, conversations, agent setup).
 - `MCP_API_KEY`: Mistral → our MCP server (sent by the Mistral connector as `Authorization: Bearer <key>`).
 Never reuse one for the other.
+
 ## 3. Verified platform facts (tested 30 Nov 2026)
- 
+
 - Mistral API: `https://api.mistral.cloudera-applied-ai.com`. Models available include
   `mistral-large-4`, `mistral-medium-latest`, `mistral-small-latest`, `mistral-ocr-latest`.
 - `POST /v1/ocr` works with a base64 data URL PDF. `POST /v1/conversations` and
@@ -51,30 +52,31 @@ Never reuse one for the other.
   `TransportSecuritySettings(enable_dns_rebinding_protection=False)`.
 - For Mistral to reach an Application, the Application must have **unauthenticated
   access** enabled. Our own `MCP_API_KEY` check replaces Workbench sign-in.
+
 Verified 30 Nov 2026 (`make check` all PASS): Mistral, Impala reader and writer through
 impyla (HTTP transport, LDAP), and data lake writes with `hdfs dfs -put` to
 `CONTRACTS_RAW_PATH` from a session with the Spark add-on.
- 
+
 Impala lessons: use the **workload user name** (e.g. `vishrajagopalan`, as shown by
 `$HADOOP_USER_NAME`), not the short home-folder name or email, and the workload password
 (single-quoted in `.env`). A 401 means wrong user or password; a 503 or a closed
 connection usually means the Virtual Warehouse is suspended or starting. Wake it (any query
 in Hue) before demos, or raise its auto-suspend timeout.
- 
+
 Data lake storage decision: PDFs are written through Cloudera's Hadoop file system client,
 governed by Ranger and IDBroker, not with AWS keys. The demo writes to
 `s3a://go01-demo/user/vishr/data/contracts-demo/raw/`; a private cloud deployment changes only the path
 (`ofs://...` for Ozone).
- 
+
 Development setup: Cursor runs over SSH inside a Cloudera AI Workbench session, so live
 checks (Impala, data lake, Mistral) run during the build. Config loads real env vars first, then
 `/home/cdsw/.env` (gitignored) as a fallback for the SSH shell.
- 
+
 ## 4. Repository layout (one Cloudera AI project, two Applications, one job)
- 
+
 Repository: https://github.com/SuperEllipse/cai-mistralstudio-mcp (root = `/home/cdsw` in
 the Workbench project). Cursor commits locally; the owner pushes.
- 
+
 ```
 cai-mistralstudio-mcp/
   .cursor/rules/project.mdc     # Cursor rules (platform facts, style)
@@ -94,7 +96,6 @@ cai-mistralstudio-mcp/
   common/
     config.py                   # env loading + validation (pydantic-settings or dataclass)
     impala.py                   # connect(role='reader'|'writer'), query(), execute_many()
-    sql.py                      # safe SQL statement splitter shared by loaders and scripts
     mistral_client.py           # Mistral(api_key, server_url=MISTRAL_URL)
   seed/
     generate.py  load.py  make_pdfs.py  main.py
@@ -118,19 +119,18 @@ cai-mistralstudio-mcp/
     start_app.py                # launcher (subprocess uvicorn)
   scripts/
     check_connectivity.py       # Mistral, Impala reader/writer, data lake path, MCP URL
-    run_sql_file.py             # execute sql/*.sql safely, statement by statement
-    verify_sql_path.py          # live, self-cleaning verification of the manual SQL path
     vendor_frontend.sh          # downloads pinned frontend libs into app/frontend/vendor
   tests/                        # pytest, offline (mocks); live checks are scripts
 ```
- 
+
 Cloudera AI deployment:
 - Job `seed-data`: `seed/main.py` (run once; `--reset` to rebuild).
 - Application `iceberg-mcp` (subdomain `iceberg-mcp`, unauthenticated access ON): `mcp_server/start_mcp.py`.
 - Application `contract-intel` (subdomain `contract-intel`, Workbench sign-in ON): `app/start_app.py`.
 - Runtime: PBJ Workbench, Python 3.12, Standard.
+
 ## 5. Configuration (environment variables)
- 
+
 | Variable | Used by | Notes |
 | --- | --- | --- |
 | `IMPALA_HOST` | all | CDW Impala VW host from its JDBC URL |
@@ -151,40 +151,40 @@ Cloudera AI deployment:
 | `MISTRAL_EXTRACT_MODEL` | app | `mistral-large-4` |
 | `MISTRAL_OCR_MODEL` | app | `mistral-ocr-latest` |
 | `CONTRACTS_RAW_PATH` | app | data lake folder for PDFs, e.g. `s3a://go01-demo/user/vishr/data/contracts-demo/raw/`. Private cloud: `ofs://<ozone-service>/<volume>/<bucket>/contracts-demo/raw/`. No cloud keys: access is the workload user via IDBroker + Ranger |
- 
+
 ## 6. Data model (database `contracts_demo`, Iceberg v2, created through Impala)
- 
+
 ```sql
 CREATE DATABASE IF NOT EXISTS contracts_demo;
- 
+
 CREATE TABLE IF NOT EXISTS contracts_demo.vendors (
   vendor_id STRING, vendor_name STRING, category STRING, country STRING
 ) STORED AS ICEBERG TBLPROPERTIES ('format-version'='2');
- 
+
 CREATE TABLE IF NOT EXISTS contracts_demo.vendor_invoices (
   invoice_id STRING, line_no INT, vendor_id STRING, contract_ref STRING,
   invoice_date DATE, service_code STRING, description STRING,
   quantity DECIMAL(12,2), unit STRING, unit_rate_billed DECIMAL(14,2),
   line_amount DECIMAL(16,2), currency STRING
 ) STORED AS ICEBERG TBLPROPERTIES ('format-version'='2');
- 
+
 CREATE TABLE IF NOT EXISTS contracts_demo.contracts (
   contract_ref STRING, vendor_id STRING, vendor_name STRING, contract_type STRING,
   start_date DATE, end_date DATE, currency STRING, ceiling_value DECIMAL(18,2),
   payment_terms_days INT, source_pdf_path STRING,
   extracted_at TIMESTAMP, extraction_model STRING
 ) STORED AS ICEBERG TBLPROPERTIES ('format-version'='2');
- 
+
 CREATE TABLE IF NOT EXISTS contracts_demo.contract_rate_schedule (
   contract_ref STRING, service_code STRING, description STRING, unit STRING,
   agreed_rate DECIMAL(14,2), valid_from DATE, valid_to DATE, clause_ref STRING
 ) STORED AS ICEBERG TBLPROPERTIES ('format-version'='2');
- 
+
 CREATE TABLE IF NOT EXISTS contracts_demo.contract_clauses (
   contract_ref STRING, clause_ref STRING, clause_type STRING,
   page INT, clause_text STRING
 ) STORED AS ICEBERG TBLPROPERTIES ('format-version'='2');
- 
+
 CREATE VIEW IF NOT EXISTS contracts_demo.v_invoice_rate_variance AS
 SELECT i.vendor_id, v.vendor_name, i.contract_ref, i.invoice_id, i.line_no,
        i.invoice_date, i.service_code, i.description, i.quantity, i.unit,
@@ -206,38 +206,34 @@ LEFT JOIN contracts_demo.contract_rate_schedule r
  AND r.service_code = i.service_code
  AND i.invoice_date BETWEEN r.valid_from AND r.valid_to;
 ```
- 
+
 Rules: positive `variance_amount` = overbilled money. `NOT_IN_RATE_SCHEDULE` counts the
 full line. `NO_CONTRACT_ON_FILE` (before upload) carries no amount. Join key between
 invoices and contracts is `contract_ref`, printed on the PDF and on every invoice line.
 Escalated rates are separate rows with `valid_from`/`valid_to`; the view never computes
 escalation.
- 
+
 Manual path: everything the seed job does to the database is also available as committed
 SQL files in `sql/` (see section 4), so the tables and data can be created by hand in Hue
 or impala-shell without Python. The SQL files are generated from the same deterministic
-data, so both paths give identical tables and the same USD 264,300 answer. In Hue, select
-all of a file before clicking Run; otherwise Hue runs only the statement under the cursor.
-`make sql FILE=sql/<file>.sql` executes a file as the writer, statement by statement, and
-`make verify-sql` clears contract rows, loads the Meridian sample, verifies the planted
-answer and control vendors, then clears contract rows again even if verification fails.
- 
+data, so both paths give identical tables and the same USD 264,300 answer.
+
 Write path: seed job and app use the writer user through Impala (`INSERT ... VALUES`,
 `DELETE` on Iceberg v2). Alternative if Impala writes are blocked: Spark in Cloudera AI
 writing the same Iceberg tables; the read path (MCP) stays on Impala.
- 
+
 ## 7. Synthetic data and the planted answer
- 
+
 Operator (buyer): Northwind Energy Upstream Ltd. Currency USD. Deterministic (`random.seed(42)`).
- 
+
 | Vendor | vendor_id | Category | Contract | Term |
 | --- | --- | --- | --- | --- |
 | Meridian Drilling Services | V001 | Drilling contractor | `MDS-MSA-2024-017` | 2024-07-01 to 2026-06-30 |
 | Halden Subsea Inspection | V002 | Subsea inspection | `HSI-SA-2024-031` | 2024-09-01 to 2026-08-31 |
 | Coastline Marine Logistics | V003 | Supply vessels | `CML-FA-2025-004` | 2025-01-01 to 2026-12-31 |
- 
+
 Meridian Schedule B (Year 2 = Year 1 + 5%, effective 2025-07-01, clause 7.3):
- 
+
 | Code | Description | Unit | Year 1 (to 2025-06-30) | Year 2 (from 2025-07-01) |
 | --- | --- | --- | --- | --- |
 | DR-OPS | Rig operating day rate | day | 36,000.00 | 37,800.00 |
@@ -245,24 +241,24 @@ Meridian Schedule B (Year 2 = Year 1 + 5%, effective 2025-07-01, clause 7.3):
 | DR-MOB | Mobilization | lump sum | 450,000.00 (whole term, month 1 only) | — |
 | CRW-OT | Crew overtime | hour | 185.00 | 194.25 |
 | MUD-LOG | Mud logging | day | 2,400.00 | 2,520.00 |
- 
+
 Extraction of this table must give **9 rate rows** (DR-MOB once, 4 codes × 2 periods).
- 
+
 V002 and V003: 4–5 invented service codes each, two rate periods, billed correctly (controls).
- 
+
 Planted Meridian overbilling (total **USD 264,300**):
- 
+
 | # | Pattern | Invoices | Calculation | USD | Clause |
 | --- | --- | --- | --- | --- | --- |
 | P1 | Year 2 rate applied 3 months early | Apr, May, Jun 2025 | DR-OPS 28+29+27 = 84 days × (37,800 − 36,000) | 151,200 | 7.3 Escalation |
 | P2 | Standby days billed at operating rate | Nov 2025 (6 days), Feb 2026 (4 days) | DR-STBY 10 days × (37,800 − 30,240) | 75,600 | 8.4 Standby |
 | P3 | Charge not in contract | Jan, Feb, Mar 2026 | `FUEL-SUR` "Fuel surcharge" 3 × 12,500 | 37,500 | 8.2 Invoicing |
- 
-Volumes: one invoice per vendor per month in term through the data snapshot date
-2026-11-30 (Meridian: 24, Jul 2024–Jun 2026; no generated invoice date is later than
-2026-11-30), 3–6 lines each, ~350 lines total. Invoice ids like `INV-V001-2025-04`.
+
+Volumes: one invoice per vendor per month in term, capped at 2026-11-30 (no future-dated
+invoices; Meridian: 24, Jul 2024–Jun 2026), 3–6 lines each: 335 lines in total as loaded
+(verified 30 Nov 2026; latest invoice 2026-11-15). Invoice ids like `INV-V001-2025-04`.
 `seed/expected_answers.json`: overall total, per pattern, per invoice.
- 
+
 Contract PDFs (`reportlab`, 6–8 pages each, `sample_contracts/<contract_ref>.pdf`):
 title, parties, contract number, term; clauses 1 Definitions, 5 Term, 7 Rates and
 Compensation, 7.3 Escalation (Year 2 rates apply only from the stated date), 8.2 Invoicing
@@ -270,12 +266,12 @@ Compensation, 7.3 Escalation (Year 2 rates apply only from the stated date), 8.2
 8.4 Standby (standby days billed at the Standby Rate), 12 Audit Rights (Operator may recover
 overpayments identified within 24 months); Schedule B as a real table. 2–4 paragraphs of
 realistic legal prose per clause.
- 
+
 ## 8. MCP server (`mcp_server/`)
- 
+
 Inspired by github.com/odog96/iceberg-mcp-server (Impala, Cloudera AI Application), but a
 small standalone implementation with one auth mode.
- 
+
 - FastMCP v1, Streamable HTTP at `/mcp`, `stateless_http=True`, DNS rebinding protection off.
 - Static bearer auth as ASGI middleware around `mcp.streamable_http_app()`: accept
   `Authorization: Bearer <MCP_API_KEY>` or `X-API-Key: <MCP_API_KEY>`, compare with
@@ -293,8 +289,9 @@ small standalone implementation with one auth mode.
   CREATE, ALTER, TRUNCATE, INVALIDATE, REFRESH, COMPUTE, GRANT, REVOKE, SET, UPSERT, LOAD
   outside string literals. Defence in depth only: the reader user's Ranger policy is the real control.
 - Log each call: tool, SQL (truncated), row count, duration. Never log keys.
+
 ## 9. Mistral agent (`agent/`)
- 
+
 - Connector `contracts_demo_mcp`: URL `MCP_PUBLIC_URL`, header credential
   `Authorization: Bearer <MCP_API_KEY>`, visibility workspace. Register it in the Studio
   console (proven path), or with `setup_agent.py --register-connector` (SDK
@@ -308,18 +305,19 @@ small standalone implementation with one auth mode.
 - `smoke_test.py`: asks "List the tables you can see" and the overbilling question; prints
   every output entry; passes if a `tool.execution` entry exists and (after the Meridian
   contract is loaded) the answer contains 264,300.
+
 `agent/instructions.md`:
- 
+
 ```text
 You are a contract compliance analyst for the contracts department of Northwind Energy
 Upstream Ltd, an Oil & Gas operator. You check vendor invoices against contract terms.
- 
+
 Data access: use the Cloudera tools (get_schema, execute_query). Start with get_schema if
 you are unsure of names. For billing questions, query contracts_demo.v_invoice_rate_variance:
 sum variance_amount where variance_amount > 0, grouped by variance_status and service_code,
 and list the invoice_ids. Use contracts_demo.contract_clauses to quote the clause behind each
 finding (clause_ref and a short quote).
- 
+
 Rules:
 - Only state numbers that come from a query result. Always show currency (USD).
 - If the relevant rows are NO_CONTRACT_ON_FILE, say the contract has not been uploaded yet,
@@ -328,11 +326,11 @@ Rules:
   invoices, amount); the clause for each pattern; one recommended action.
 - Never write SQL that changes data.
 ```
- 
+
 ## 10. Web app (`app/`)
- 
+
 Backend: FastAPI, one process, serves the API and the static frontend.
- 
+
 | Method | Path | Behaviour |
 | --- | --- | --- |
 | GET | `/api/health` | checks Impala (writer), Mistral (`/v1/models`), data lake (`hdfs dfs -ls CONTRACTS_RAW_PATH`), agent id; each `{ok, detail}` |
@@ -340,7 +338,7 @@ Backend: FastAPI, one process, serves the API and the static frontend.
 | POST | `/api/contracts/upload` | multipart PDF → store in the data lake → OCR → extract → returns `{upload_id, storage_uri, extraction, warnings, pages}`; extraction kept server-side under `upload_id` (in-memory dict + `./uploads/<id>.json`) |
 | POST | `/api/contracts/{upload_id}/confirm` | body = (possibly edited) extraction → validate → delete + insert for that `contract_ref` → `{rows_written}` |
 | POST | `/api/ask` | `{question, conversation_id?}` → start or append conversation with the agent → `{answer_markdown, conversation_id, tool_calls: [{name, arguments, sql?}]}` |
- 
+
 Ingestion details:
 - `storage.py`: write the PDF to a temp file, then
   `hdfs dfs -put -f <tmp> $CONTRACTS_RAW_PATH<contract_ref or upload_id>.pdf` via
@@ -366,6 +364,7 @@ Ingestion details:
 - `write.py`: writer user; `DELETE FROM` the 3 contract tables `WHERE contract_ref = ...`,
   then batched `INSERT`. All values through parameter binding / a tested escaper; no raw
   f-string SQL.
+
 Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 `app/frontend/vendor/`, no CDN at runtime), plus `marked` for rendering answers.
 - Header "Contract Intelligence · Cloudera × Mistral"; health dots (Impala, Mistral, Data lake, Agent).
@@ -379,10 +378,11 @@ Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
   under each answer a collapsible "How the agent got this" listing tool calls and SQL;
   "New conversation" button.
 - Plain CSS, clean and professional; no UI framework.
+
 ## 11. Acceptance (definition of done)
- 
+
 1. `pytest` passes offline (generator totals 151,200 / 75,600 / 37,500 / 264,300; SQL guard;
-   auth middleware; extraction schema; escaper; SQL file splitting).
+   auth middleware; extraction schema; escaper).
 2. `python scripts/check_connectivity.py` passes in a Workbench session.
 3. Seed job done: the view returns only `NO_CONTRACT_ON_FILE` before any upload; 3 PDFs exist.
 4. `curl -i $MCP_PUBLIC_URL` → 401; with the bearer key, MCP Inspector lists 2 tools.
@@ -390,4 +390,3 @@ Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 6. App: asking before upload → "no contract on file"; upload Meridian PDF → 9 rate rows →
    confirm → ask → USD 264,300 split 151,200 / 75,600 / 37,500 with clauses 7.3, 8.4, 8.2;
    same total in 5 consecutive runs; control vendors show no overbilling.
- 
