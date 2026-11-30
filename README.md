@@ -60,4 +60,36 @@ The verifier clears contract data, loads and checks the Meridian sample and plan
 USD 264,300 answer, checks the control vendors, and clears contract data again even when
 a check fails.
 
+## MCP server
+
+The MCP Application requires `IMPALA_HOST`, `IMPALA_PORT`, `IMPALA_HTTP_PATH`,
+`IMPALA_DATABASE`, `IMPALA_READER_USER`, `IMPALA_READER_PASSWORD`, `MCP_API_KEY`,
+and optionally `MCP_MAX_ROWS` (default 500). `MCP_API_KEY` must contain at least 32
+characters.
+
+Run it locally from the repository root:
+
+```bash
+CDSW_APP_PORT=8100 python mcp_server/server.py
+```
+
+The health endpoint is public, while `/mcp` requires the connector key:
+
+```bash
+curl -i http://127.0.0.1:8100/healthz
+curl -i http://127.0.0.1:8100/mcp
+curl -i http://127.0.0.1:8100/mcp \
+  -H "Authorization: Bearer $MCP_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
+```
+
+Deploy `mcp_server/start_mcp.py` as the `iceberg-mcp` Cloudera AI Application.
+Unauthenticated Application access must be enabled so Mistral can reach the endpoint;
+the server's bearer-key middleware provides application-level authentication. Register
+the public `/mcp` URL in Mistral Studio with the header
+`Authorization: Bearer <MCP_API_KEY>`. The connector should expose `get_schema` and
+`execute_query`.
+
 ## TALK TO DATA
