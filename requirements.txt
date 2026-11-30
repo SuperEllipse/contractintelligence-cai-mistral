@@ -1,0 +1,21 @@
+# MCP and Mistral SDKs
+mcp==1.30.0
+mistralai==3.9.0
+
+# Cloudera, object storage, and configuration
+impyla==0.24.0
+boto3==1.44.15
+python-dotenv==1.2.4
+
+# Web application
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+pydantic==2.14.4
+
+# Document generation and HTTP
+reportlab==5.1.2
+httpx==0.29.0
+
+# Tests
+pytest==9.2.0

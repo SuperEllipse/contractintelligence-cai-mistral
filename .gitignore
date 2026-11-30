@@ -1,13 +1,15 @@
 R
-node_modules
+node_modules/
 *.pyc
-__pycache__
+__pycache__/
 .*
 !.gitignore
 !.experiments
 !.project-metadata.yaml
 !.env.example
 CURSOR_PROMPTS.md
+.cursor/
+.env
 .pytest_cache/
 uploads/
 *.log
