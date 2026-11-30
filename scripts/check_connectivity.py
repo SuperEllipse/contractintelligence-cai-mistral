@@ -67,7 +67,11 @@ def _mistral() -> str:
 
 
 def _impala(role: str) -> str:
-    rows = query("SELECT 1 AS ok", role=role)  # type: ignore[arg-type]
+    rows = query(
+        "SELECT 1 AS ok",
+        role=role,  # type: ignore[arg-type]
+        select_database=False,
+    )
     if not rows or next(iter(rows[0].values()), None) != 1:
         raise RuntimeError(f"unexpected SELECT 1 result: {rows!r}")
     return "SELECT 1"

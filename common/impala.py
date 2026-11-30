@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Iterator, Literal
 
 from impala.dbapi import connect as impala_connect
 
@@ -19,7 +20,11 @@ _TABLE_NAME = re.compile(
 )
 
 
-def connect(role: Literal["reader", "writer"]):
+def connect(
+    role: Literal["reader", "writer"],
+    *,
+    select_database: bool = True,
+):
     """Open an authenticated HTTPS connection to Impala."""
     settings = get_settings()
     user = (
@@ -44,17 +49,34 @@ def connect(role: Literal["reader", "writer"]):
             f"Missing required environment variables for Impala {role}: "
             + ", ".join(missing)
         )
-    return impala_connect(
-        host=settings.impala_host,
-        port=settings.impala_port,
-        use_ssl=True,
-        use_http_transport=True,
-        http_path=settings.impala_http_path,
-        auth_mechanism="LDAP",
-        user=user,
-        password=password,
-        database=settings.impala_database,
-    )
+    kwargs: dict[str, Any] = {
+        "host": settings.impala_host,
+        "port": settings.impala_port,
+        "use_ssl": True,
+        "use_http_transport": True,
+        "http_path": settings.impala_http_path,
+        "auth_mechanism": "LDAP",
+        "user": user,
+        "password": password,
+    }
+    if select_database:
+        kwargs["database"] = settings.impala_database
+    return impala_connect(**kwargs)
+
+
+@contextmanager
+def _preserving_close(resource: Any) -> Iterator[Any]:
+    """Close a DB-API resource without masking an active operation error."""
+    try:
+        yield resource
+    except BaseException:
+        try:
+            resource.close()
+        except Exception:
+            pass
+        raise
+    else:
+        resource.close()
 
 
 def query(
@@ -62,19 +84,16 @@ def query(
     params: Sequence[Any] | Mapping[str, Any] | None = None,
     *,
     role: Literal["reader", "writer"] = "reader",
+    select_database: bool = True,
 ) -> list[dict[str, Any]]:
     """Execute a query and return rows keyed by column name."""
-    connection = connect(role)
-    try:
-        cursor = connection.cursor()
-        try:
+    with _preserving_close(
+        connect(role, select_database=select_database)
+    ) as connection:
+        with _preserving_close(connection.cursor()) as cursor:
             cursor.execute(sql, params) if params is not None else cursor.execute(sql)
             columns = [item[0] for item in cursor.description or ()]
             return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
-        finally:
-            cursor.close()
-    finally:
-        connection.close()
 
 
 def execute(
@@ -84,15 +103,9 @@ def execute(
     role: Literal["reader", "writer"] = "writer",
 ) -> None:
     """Execute a statement and close its connection."""
-    connection = connect(role)
-    try:
-        cursor = connection.cursor()
-        try:
+    with _preserving_close(connect(role)) as connection:
+        with _preserving_close(connection.cursor()) as cursor:
             cursor.execute(sql, params) if params is not None else cursor.execute(sql)
-        finally:
-            cursor.close()
-    finally:
-        connection.close()
 
 
 def escape_literal(value: Any) -> str:
