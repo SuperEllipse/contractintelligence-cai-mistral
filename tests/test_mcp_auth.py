@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -109,3 +112,20 @@ def test_health_is_public() -> None:
 def test_short_key_refuses_app_creation() -> None:
     with pytest.raises(ConfigurationError, match="at least 32"):
         server.create_app("too-short")
+
+
+def test_application_launcher_does_not_require_dunder_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[list[str], bool]] = []
+
+    def fake_run(command: list[str], *, check: bool) -> None:
+        calls.append((command, check))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    launcher = Path("/home/cdsw/mcp_server/start_mcp.py")
+    exec(compile(launcher.read_text(), str(launcher), "exec"), {"__name__": "__main__"})
+
+    assert calls == [
+        ([sys.executable, "/home/cdsw/mcp_server/server.py"], True)
+    ]
