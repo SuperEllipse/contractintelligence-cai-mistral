@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from common.impala import connect, execute, execute_many_insert
+from common.sql import split_sql_statements
 from seed.generate import INVOICE_COLUMNS, VENDOR_COLUMNS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,40 +22,7 @@ DROP_STATEMENTS = (
 )
 
 
-def split_sql(text: str) -> list[str]:
-    """Split this project's SQL scripts into executable statements."""
-    statements: list[str] = []
-    current: list[str] = []
-    in_string = False
-    index = 0
-    while index < len(text):
-        character = text[index]
-        if not in_string and text.startswith("--", index):
-            newline = text.find("\n", index)
-            index = len(text) if newline < 0 else newline + 1
-            current.append("\n")
-            continue
-        if character == "'":
-            current.append(character)
-            if in_string and index + 1 < len(text) and text[index + 1] == "'":
-                current.append("'")
-                index += 2
-                continue
-            in_string = not in_string
-        elif character == ";" and not in_string:
-            statement = "".join(current).strip()
-            if statement:
-                statements.append(statement)
-            current = []
-        else:
-            current.append(character)
-        index += 1
-    trailing = "".join(current).strip()
-    if trailing:
-        statements.append(trailing)
-    if in_string:
-        raise ValueError("unterminated SQL string literal")
-    return statements
+split_sql = split_sql_statements
 
 
 def _execute_without_database(statements: tuple[str, ...] | list[str]) -> None:

@@ -88,6 +88,7 @@ def test_invoice_counts_and_contract_references() -> None:
     assert all(
         row[3] == vendor_contract[row[2]] for row in data["vendor_invoices"]
     )
+    assert max(row[4] for row in data["vendor_invoices"]) == date(2026, 11, 15)
     assert max(row[4] for row in data["vendor_invoices"]) <= INVOICE_DATE_CAP
     assert not any(
         row[0] == "INV-V003-2026-12" for row in data["vendor_invoices"]
@@ -147,6 +148,24 @@ def test_seed_sql_has_same_row_counts_as_generator() -> None:
     assert count_rows("contracts_demo.vendor_invoices") == len(
         data["vendor_invoices"]
     )
+
+
+def test_meridian_sql_deletes_before_inserting() -> None:
+    statements = split_sql(
+        (SQL_DIR / "sample_contract_meridian.sql").read_text()
+    )
+    assert [statement.splitlines()[0] for statement in statements[:4]] == [
+        "DELETE FROM contracts_demo.contract_clauses "
+        "WHERE contract_ref = 'MDS-MSA-2024-017'",
+        "DELETE FROM contracts_demo.contract_rate_schedule "
+        "WHERE contract_ref = 'MDS-MSA-2024-017'",
+        "DELETE FROM contracts_demo.contracts "
+        "WHERE contract_ref = 'MDS-MSA-2024-017'",
+        "INSERT INTO contracts_demo.contracts "
+        "(contract_ref, vendor_id, vendor_name, contract_type, start_date, "
+        "end_date, currency, ceiling_value, payment_terms_days, "
+        "source_pdf_path, extracted_at, extraction_model) VALUES",
+    ]
 
 
 def test_generated_artifacts_are_up_to_date() -> None:

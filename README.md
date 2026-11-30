@@ -32,4 +32,32 @@ AWS or S3 gateway keys are required. Then:
    verify that the control vendors show no overbilling.
 
 See `docs/DESIGN.md` for implementation and deployment details.
-## TALK TO DATA 
+
+## Manual setup with SQL only
+
+The committed files under `sql/` can be run in Hue or impala-shell without the Python
+seed loader. In Hue, select **ALL text** before clicking Run, otherwise only the statement
+under the cursor runs.
+
+Run `sql/ddl.sql`, then `sql/seed_data.sql`. To test the agent without upload/OCR, run
+`sql/sample_contract_meridian.sql`; it safely replaces existing Meridian contract rows.
+Use `sql/checks.sql` for inspection, `sql/clear_contracts.sql` to restore the
+no-contract-on-file demo state, and `sql/drop_all.sql` to remove the schema.
+
+From a configured Workbench session, execute any complete file as the writer user with:
+
+```bash
+make sql FILE=sql/sample_contract_meridian.sql
+```
+
+Run the live, self-cleaning SQL-path verification with:
+
+```bash
+make verify-sql
+```
+
+The verifier clears contract data, loads and checks the Meridian sample and planted
+USD 264,300 answer, checks the control vendors, and clears contract data again even when
+a check fails.
+
+## TALK TO DATA

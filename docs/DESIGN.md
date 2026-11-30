@@ -94,6 +94,7 @@ cai-mistralstudio-mcp/
   common/
     config.py                   # env loading + validation (pydantic-settings or dataclass)
     impala.py                   # connect(role='reader'|'writer'), query(), execute_many()
+    sql.py                      # safe SQL statement splitter shared by loaders and scripts
     mistral_client.py           # Mistral(api_key, server_url=MISTRAL_URL)
   seed/
     generate.py  load.py  make_pdfs.py  main.py
@@ -117,6 +118,8 @@ cai-mistralstudio-mcp/
     start_app.py                # launcher (subprocess uvicorn)
   scripts/
     check_connectivity.py       # Mistral, Impala reader/writer, data lake path, MCP URL
+    run_sql_file.py             # execute sql/*.sql safely, statement by statement
+    verify_sql_path.py          # live, self-cleaning verification of the manual SQL path
     vendor_frontend.sh          # downloads pinned frontend libs into app/frontend/vendor
   tests/                        # pytest, offline (mocks); live checks are scripts
 ```
@@ -213,7 +216,11 @@ escalation.
 Manual path: everything the seed job does to the database is also available as committed
 SQL files in `sql/` (see section 4), so the tables and data can be created by hand in Hue
 or impala-shell without Python. The SQL files are generated from the same deterministic
-data, so both paths give identical tables and the same USD 264,300 answer.
+data, so both paths give identical tables and the same USD 264,300 answer. In Hue, select
+all of a file before clicking Run; otherwise Hue runs only the statement under the cursor.
+`make sql FILE=sql/<file>.sql` executes a file as the writer, statement by statement, and
+`make verify-sql` clears contract rows, loads the Meridian sample, verifies the planted
+answer and control vendors, then clears contract rows again even if verification fails.
  
 Write path: seed job and app use the writer user through Impala (`INSERT ... VALUES`,
 `DELETE` on Iceberg v2). Alternative if Impala writes are blocked: Spark in Cloudera AI
@@ -375,7 +382,7 @@ Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 ## 11. Acceptance (definition of done)
  
 1. `pytest` passes offline (generator totals 151,200 / 75,600 / 37,500 / 264,300; SQL guard;
-   auth middleware; extraction schema; escaper).
+   auth middleware; extraction schema; escaper; SQL file splitting).
 2. `python scripts/check_connectivity.py` passes in a Workbench session.
 3. Seed job done: the view returns only `NO_CONTRACT_ON_FILE` before any upload; 3 PDFs exist.
 4. `curl -i $MCP_PUBLIC_URL` → 401; with the bearer key, MCP Inspector lists 2 tools.
