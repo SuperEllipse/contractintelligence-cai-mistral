@@ -1,1 +1,50 @@
-{}
+{
+  "currency": "USD",
+  "overall_total": "264300.00",
+  "patterns": {
+    "P1": {
+      "amount": "151200.00",
+      "clause_ref": "7.3 Escalation",
+      "description": "Year 2 rate applied three months early",
+      "invoice_ids": [
+        "INV-V001-2025-04",
+        "INV-V001-2025-05",
+        "INV-V001-2025-06"
+      ],
+      "service_code": "DR-OPS",
+      "variance_status": "ABOVE_CONTRACT_RATE"
+    },
+    "P2": {
+      "amount": "75600.00",
+      "clause_ref": "8.4 Standby",
+      "description": "Standby days billed at operating rate",
+      "invoice_ids": [
+        "INV-V001-2025-11",
+        "INV-V001-2026-02"
+      ],
+      "service_code": "DR-STBY",
+      "variance_status": "ABOVE_CONTRACT_RATE"
+    },
+    "P3": {
+      "amount": "37500.00",
+      "clause_ref": "8.2 Invoicing",
+      "description": "Charge not in contract",
+      "invoice_ids": [
+        "INV-V001-2026-01",
+        "INV-V001-2026-02",
+        "INV-V001-2026-03"
+      ],
+      "service_code": "FUEL-SUR",
+      "variance_status": "NOT_IN_RATE_SCHEDULE"
+    }
+  },
+  "per_invoice": {
+    "INV-V001-2025-04": "50400.00",
+    "INV-V001-2025-05": "52200.00",
+    "INV-V001-2025-06": "48600.00",
+    "INV-V001-2025-11": "45360.00",
+    "INV-V001-2026-01": "12500.00",
+    "INV-V001-2026-02": "42740.00",
+    "INV-V001-2026-03": "12500.00"
+  }
+}
