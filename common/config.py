@@ -44,6 +44,7 @@ class Settings:
     mistral_connector_name: str
     mistral_agent_model: str
     mistral_extract_model: str
+    mistral_extract_mode: str
     mistral_ocr_model: str
     contracts_raw_path: str | None
 
@@ -57,7 +58,8 @@ _DEFAULTS = {
     "MISTRAL_AGENT_NAME": "contract-overbilling-analyst",
     "MISTRAL_CONNECTOR_NAME": "contracts_demo_mcp",
     "MISTRAL_AGENT_MODEL": "mistral-large-4",
-    "MISTRAL_EXTRACT_MODEL": "mistral-large-4",
+    "MISTRAL_EXTRACT_MODEL": "mistral-medium-latest",
+    "MISTRAL_EXTRACT_MODE": "split",
     "MISTRAL_OCR_MODEL": "mistral-ocr-latest",
 }
 
@@ -132,4 +134,6 @@ def settings_for(
         raise ConfigurationError("MCP_API_KEY must be at least 32 characters")
     if component == "app" and not (settings.contracts_raw_path or "").endswith("/"):
         raise ConfigurationError("CONTRACTS_RAW_PATH must end with '/'")
+    if settings.mistral_extract_mode not in {"single", "split"}:
+        raise ConfigurationError("MISTRAL_EXTRACT_MODE must be 'single' or 'split'")
     return settings

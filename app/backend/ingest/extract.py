@@ -1,36 +1,68 @@
-"""Extract structured contract terms from OCR markdown with Mistral Large."""
+"""Extract structured contract terms with selectable Mistral strategies."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
-from typing import Any
+from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from app.backend.ingest.models import ContractExtraction, validation_warnings
+from app.backend.ingest.models import (
+    ClausesExtraction,
+    ContractExtraction,
+    HeaderRatesExtraction,
+    validation_warnings,
+)
 from common.config import get_settings
 from common.mistral_client import get_client
 
-SYSTEM_PROMPT = """\
-You extract oilfield service contract terms into the supplied JSON schema.
-Use only the OCR contract text. Preserve contract_ref and service_code exactly as printed.
-
+RATE_RULES = """\
 Rate schedule rules:
 - Transcribe every Schedule B service row.
 - Emit one RateRow per service code per distinct effective rate period.
 - Derive inclusive valid_from and valid_to dates from the contract term and escalation
   clause. Do not apply an escalated rate before its stated effective date.
 - If a table has Year 1 and Year 2 rates, emit both periods for every recurring service.
-- A one-time lump sum with no Year 2 rate is one row valid for the entire contract term.
+- Unit does not determine period count. If a Year 2 table cell contains a numeric rate,
+  emit separate Year 1 and Year 2 rows even for a lump sum. Only a blank or dash Year 2
+  cell means one row valid for the entire contract term.
 - Copy description and unit from the table. Never invent a service code or rate.
 - Use the clause that directly governs the rate (for example escalation for escalated
   rows, standby for standby rows, and rates for ordinary rows).
+"""
+
+SYSTEM_PROMPT = f"""\
+You extract oilfield service contract terms into the supplied JSON schema.
+Use only the OCR contract text. Preserve contract_ref and service_code exactly as printed.
+
+{RATE_RULES}
 
 Extract useful clauses with verbatim clause text and the OCR page number. Include clause
 types escalation, invoicing, standby, audit_rights, term, and rates when present.
 All nested rows must repeat the header contract_ref exactly. Dates are YYYY-MM-DD and
 money values are plain decimal numbers. Return JSON only.
 """
+
+HEADER_RATES_PROMPT = f"""\
+Extract only the contract header and rate schedule into the supplied JSON schema.
+Use only the OCR contract text. Preserve contract_ref and service_code exactly as printed.
+The vendor_id may be a printed abbreviation; it is resolved against governed data later.
+
+{RATE_RULES}
+
+All rate rows must repeat the header contract_ref exactly. Dates are YYYY-MM-DD and money
+values are plain decimal numbers. Return JSON only.
+"""
+
+CLAUSES_PROMPT = """\
+Extract only useful contract clauses into the supplied JSON schema.
+Use only the OCR contract text. Include clause types escalation, invoicing, standby,
+audit_rights, term, and rates when present. Copy verbatim clause text, the OCR page number,
+and contract_ref exactly as printed. Return JSON only.
+"""
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 def _response_content(response: Any) -> str:
@@ -63,22 +95,14 @@ def _strip_fence(content: str) -> str:
     return text.strip()
 
 
-def extract(
-    pages: list[tuple[int, str]],
-) -> tuple[ContractExtraction, list[str]]:
-    """Extract and validate contract terms, retrying one malformed response."""
-    if not pages:
-        raise ValueError("OCR pages are empty")
-    settings = get_settings()
-    client = get_client()
-    document = "\n\n".join(
-        f"--- OCR PAGE {page_number} ---\n{markdown}"
-        for page_number, markdown in pages
-    )
-    user_prompt = "Extract this contract:\n\n" + document
-    schema = ContractExtraction.model_json_schema()
+def _complete_validated(
+    model_type: type[ModelT],
+    schema_name: str,
+    system_prompt: str,
+    user_prompt: str,
+    model: str,
+) -> ModelT:
     last_error: ValidationError | json.JSONDecodeError | None = None
-
     for attempt in range(2):
         retry_note = ""
         if last_error is not None:
@@ -86,31 +110,82 @@ def extract(
                 "\n\nYour previous JSON failed validation. Correct it and return the "
                 f"complete extraction. Validation error:\n{last_error}"
             )
-        response = client.chat.complete(
-            model=settings.mistral_extract_model,
+        response = get_client().chat.complete(
+            model=model,
             temperature=0,
             response_format={
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "contract_extraction",
-                    "schema": schema,
+                    "name": schema_name,
+                    "schema": model_type.model_json_schema(),
                     "strict": True,
                 },
             },
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt + retry_note},
             ],
         )
         try:
             payload = json.loads(_strip_fence(_response_content(response)))
-            extraction = ContractExtraction.model_validate(payload)
-            return extraction, validation_warnings(extraction)
+            return model_type.model_validate(payload)
         except (ValidationError, json.JSONDecodeError) as exc:
             last_error = exc
             if attempt == 1:
                 raise ValueError(
                     f"Mistral extraction was invalid after retry: {exc}"
                 ) from exc
-
     raise AssertionError("unreachable")
+
+
+def extract(
+    pages: list[tuple[int, str]],
+) -> tuple[ContractExtraction, list[str]]:
+    """Extract and validate contract terms, retrying one malformed response."""
+    if not pages:
+        raise ValueError("OCR pages are empty")
+    settings = get_settings()
+    document = "\n\n".join(
+        f"--- OCR PAGE {page_number} ---\n{markdown}"
+        for page_number, markdown in pages
+    )
+    user_prompt = "Extract this contract:\n\n" + document
+    if settings.mistral_extract_mode == "single":
+        extraction = _complete_validated(
+            ContractExtraction,
+            "contract_extraction",
+            SYSTEM_PROMPT,
+            user_prompt,
+            settings.mistral_extract_model,
+        )
+    elif settings.mistral_extract_mode == "split":
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            header_rates_future = executor.submit(
+                _complete_validated,
+                HeaderRatesExtraction,
+                "contract_header_rates",
+                HEADER_RATES_PROMPT,
+                user_prompt,
+                settings.mistral_extract_model,
+            )
+            clauses_future = executor.submit(
+                _complete_validated,
+                ClausesExtraction,
+                "contract_clauses",
+                CLAUSES_PROMPT,
+                user_prompt,
+                settings.mistral_extract_model,
+            )
+            header_rates = header_rates_future.result()
+            clauses = clauses_future.result()
+        extraction = ContractExtraction(
+            header=header_rates.header,
+            rates=header_rates.rates,
+            clauses=clauses.clauses,
+        )
+    else:
+        raise ValueError(
+            "MISTRAL_EXTRACT_MODE must be 'single' or 'split', got "
+            f"{settings.mistral_extract_mode!r}"
+        )
+    return extraction, validation_warnings(extraction)

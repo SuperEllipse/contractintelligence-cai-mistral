@@ -148,7 +148,8 @@ Cloudera AI deployment:
 | `MISTRAL_AGENT_ID` | app | printed by `agent/setup_agent.py` (app may also look it up by name) |
 | `MISTRAL_CONNECTOR_NAME` | agent | `contracts_demo_mcp` |
 | `MISTRAL_AGENT_MODEL` | agent | `mistral-large-4` |
-| `MISTRAL_EXTRACT_MODEL` | app | `mistral-large-4` |
+| `MISTRAL_EXTRACT_MODEL` | app | default `mistral-medium-latest`; `mistral-large-4` remains selectable |
+| `MISTRAL_EXTRACT_MODE` | app | default `split`; `single` remains selectable |
 | `MISTRAL_OCR_MODEL` | app | `mistral-ocr-latest` |
 | `CONTRACTS_RAW_PATH` | app | data lake folder for PDFs, e.g. `s3a://go01-demo/user/vishr/data/contracts-demo/raw/`. Private cloud: `ofs://<ozone-service>/<volume>/<bucket>/contracts-demo/raw/`. No cloud keys: access is the workload user via IDBroker + Ranger |
 
@@ -335,8 +336,9 @@ Backend: FastAPI, one process, serves the API and the static frontend.
 | --- | --- | --- |
 | GET | `/api/health` | checks Impala (writer), Mistral (`/v1/models`), data lake (`hdfs dfs -ls CONTRACTS_RAW_PATH`), agent id; each `{ok, detail}` |
 | GET | `/api/contracts` | contracts currently loaded (`contract_ref, vendor_name, start_date, end_date, extracted_at`) |
-| POST | `/api/contracts/upload` | multipart PDF → store in the data lake → OCR → extract → returns `{upload_id, storage_uri, extraction, warnings, pages}`; extraction kept server-side under `upload_id` (in-memory dict + `./uploads/<id>.json`) |
-| POST | `/api/contracts/{upload_id}/confirm` | body = (possibly edited) extraction → validate → delete + insert for that `contract_ref` → `{rows_written}` |
+| POST | `/api/contracts/upload` | accept the multipart PDF, enqueue ingestion, and return `{job_id}` immediately |
+| GET | `/api/contracts/jobs/{job_id}` | return `{stage, timings, result?, error?}`; `result` contains `storage_uri, extraction, warnings, pages` when ready |
+| POST | `/api/contracts/{job_id}/confirm` | body = (possibly edited) extraction → validate and resolve vendor id again → delete + insert for that `contract_ref` → `{rows_written, extraction, warnings}` |
 | POST | `/api/ask` | `{question, conversation_id?}` → start or append conversation with the agent → `{answer_markdown, conversation_id, tool_calls: [{name, arguments, sql?}]}` |
 
 Ingestion details:
@@ -356,14 +358,39 @@ Ingestion details:
 - `ocr.py`: `client.ocr.process(model=MISTRAL_OCR_MODEL, document={"type": "document_url",
   "document_url": "data:application/pdf;base64,<b64>"})` → list of `(page_index, markdown)`.
 - `extract.py`: `client.chat.complete(model=MISTRAL_EXTRACT_MODEL, temperature=0,
-  response_format=<json_schema from Pydantic models>)`; one row per service code per rate
+  response_format=<json_schema from Pydantic models>)`. `MISTRAL_EXTRACT_MODE=single`
+  requests the complete extraction in one call; `split` runs header + rate rows and clauses
+  as two parallel calls and merges their validated results. Both modes remain selectable;
+  the benchmarked default model and mode are recorded below. One row per service code per rate
   period; lump sums valid for the whole term; clauses of types escalation, invoicing,
   standby, audit_rights, term, rates with verbatim text and page. Retry once with the
   validation error. Warnings: no rates, overlapping periods, valid_from > valid_to,
   missing contract_ref.
+- Vendor ids are governed data, not trusted model output. After extraction for review, and
+  again immediately before save, query `contracts_demo.vendors` by case-insensitive
+  `vendor_name`: prefer one exact match, otherwise accept one contains match. On one match,
+  replace `extraction.header.vendor_id` so the review UI displays an editable resolved id.
+  On zero or multiple matches, retain the extracted value and append a warning.
+- `jobs.py`: a small thread pool owns an in-memory job store and writes every transition to
+  `./uploads/<job_id>.json`. A job progresses `storing -> ocr -> extracting -> ready`, or
+  `failed`, with UTC timestamps and elapsed seconds for each completed stage. The request
+  thread only validates/copies the upload and enqueues the work.
 - `write.py`: writer user; `DELETE FROM` the 3 contract tables `WHERE contract_ref = ...`,
   then batched `INSERT`. All values through parameter binding / a tested escaper; no raw
   f-string SQL.
+
+Extraction benchmark (30 Nov 2026, Meridian structured-extraction stage only, two runs
+each; OCR excluded):
+
+| Model and mode | Run 1 | Run 2 | Mean | 9 rate rows exact |
+| --- | ---: | ---: | ---: | --- |
+| `mistral-large-4`, `single` | 184.613 s | 158.318 s | 171.466 s | yes |
+| `mistral-medium-latest`, `single` | 9.189 s | 9.341 s | 9.265 s | yes |
+| `mistral-medium-latest`, `split` | 6.221 s | 5.074 s | 5.648 s | yes |
+
+The medium split option is the default. After making the lump-sum period rule explicit,
+it produced exact rate counts 9 / 10 / 10 with no warnings on Meridian, Halden and
+Coastline respectively (validation extraction times 5.561 / 6.132 / 5.624 seconds).
 
 Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 `app/frontend/vendor/`, no CDN at runtime), plus `marked` for rendering answers.

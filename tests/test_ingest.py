@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from app.backend.ingest import extract as extract_module
+from app.backend.ingest import jobs as jobs_module
 from app.backend.ingest import ocr as ocr_module
+from app.backend.ingest import vendors as vendors_module
 from app.backend.ingest import write as write_module
 from app.backend.ingest.models import ContractExtraction, validation_warnings
 from app.backend.ingest.storage import storage_key
@@ -76,6 +78,7 @@ def test_models_and_warnings() -> None:
 def test_extract_canned_meridian_has_exact_nine_rows(
     monkeypatch,
 ) -> None:
+    monkeypatch.setenv("MISTRAL_EXTRACT_MODE", "single")
     content = json.dumps(meridian_payload())
     response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
@@ -104,6 +107,34 @@ def test_extract_canned_meridian_has_exact_nine_rows(
     ]
     assert complete.call_args.kwargs["temperature"] == 0
     assert complete.call_args.kwargs["response_format"]["type"] == "json_schema"
+
+
+def test_split_extract_merges_parallel_results(monkeypatch) -> None:
+    monkeypatch.setenv("MISTRAL_EXTRACT_MODE", "split")
+    payload = meridian_payload()
+
+    def complete(**kwargs):
+        schema_name = kwargs["response_format"]["json_schema"]["name"]
+        if schema_name == "contract_header_rates":
+            content = json.dumps(
+                {"header": payload["header"], "rates": payload["rates"]}
+            )
+        else:
+            content = json.dumps({"clauses": payload["clauses"]})
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        )
+
+    complete_mock = Mock(side_effect=complete)
+    client = SimpleNamespace(chat=SimpleNamespace(complete=complete_mock))
+    monkeypatch.setattr(extract_module, "get_client", lambda: client)
+
+    extraction, warnings = extract_module.extract([(1, "contract markdown")])
+
+    assert len(extraction.rates) == 9
+    assert len(extraction.clauses) == 1
+    assert warnings == []
+    assert complete_mock.call_count == 2
 
 
 def test_ocr_inlines_attached_table(monkeypatch) -> None:
@@ -135,16 +166,21 @@ def test_write_escapes_contract_ref_and_writes_all_tables(monkeypatch) -> None:
     extraction = ContractExtraction.model_validate(meridian_payload("MDS'O"))
     execute = Mock()
     insert = Mock()
+    monkeypatch.setattr(
+        write_module, "resolve_vendor_id", lambda value: (value, [])
+    )
     monkeypatch.setattr(write_module, "execute", execute)
     monkeypatch.setattr(write_module, "execute_many_insert", insert)
 
-    counts = write_module.save(extraction, "s3a://bucket/MDS-O.pdf", "model")
+    result = write_module.save(extraction, "s3a://bucket/MDS-O.pdf", "model")
 
-    assert counts == {
+    assert result["rows_written"] == {
         "contracts": 1,
         "contract_rate_schedule": 9,
         "contract_clauses": 1,
     }
+    assert result["extraction"].header.vendor_id == "V001"
+    assert result["warnings"] == []
     assert execute.call_count == 3
     assert all("WHERE contract_ref = 'MDS''O'" in call.args[0] for call in execute.call_args_list)
     assert [call.args[0] for call in insert.call_args_list] == [
@@ -158,3 +194,134 @@ def test_write_escapes_contract_ref_and_writes_all_tables(monkeypatch) -> None:
 def test_storage_key_naming() -> None:
     assert storage_key(" MDS-MSA-2024-017 ") == "MDS-MSA-2024-017.pdf"
     assert storage_key("../unsafe contract.pdf") == "unsafe-contract.pdf"
+
+
+def test_vendor_resolution_prefers_case_insensitive_exact(monkeypatch) -> None:
+    monkeypatch.setattr(
+        vendors_module,
+        "query",
+        Mock(
+            return_value=[
+                {"vendor_id": "V001", "vendor_name": "MERIDIAN DRILLING SERVICES"},
+                {"vendor_id": "V999", "vendor_name": "Meridian Drilling Services East"},
+            ]
+        ),
+    )
+    extraction = ContractExtraction.model_validate(meridian_payload())
+    extraction.header.vendor_id = "MDS"
+
+    resolved, warnings = vendors_module.resolve_vendor_id(extraction)
+
+    assert resolved.header.vendor_id == "V001"
+    assert warnings == []
+    assert extraction.header.vendor_id == "MDS"
+
+
+def test_vendor_resolution_uses_single_contains_match(monkeypatch) -> None:
+    monkeypatch.setattr(
+        vendors_module,
+        "query",
+        Mock(
+            return_value=[
+                {"vendor_id": "V001", "vendor_name": "Meridian Drilling Services"},
+                {"vendor_id": "V002", "vendor_name": "Halden Subsea Inspection"},
+            ]
+        ),
+    )
+    payload = meridian_payload()
+    payload["header"]["vendor_name"] = "Meridian Drilling"
+    extraction = ContractExtraction.model_validate(payload)
+
+    resolved, warnings = vendors_module.resolve_vendor_id(extraction)
+
+    assert resolved.header.vendor_id == "V001"
+    assert warnings == []
+
+
+def test_vendor_resolution_keeps_extracted_id_when_no_match(monkeypatch) -> None:
+    monkeypatch.setattr(
+        vendors_module,
+        "query",
+        Mock(return_value=[{"vendor_id": "V002", "vendor_name": "Halden"}]),
+    )
+    extraction = ContractExtraction.model_validate(meridian_payload())
+    extraction.header.vendor_id = "MDS"
+
+    resolved, warnings = vendors_module.resolve_vendor_id(extraction)
+
+    assert resolved.header.vendor_id == "MDS"
+    assert "no match" in warnings[0]
+
+
+def test_vendor_resolution_keeps_extracted_id_when_ambiguous(monkeypatch) -> None:
+    monkeypatch.setattr(
+        vendors_module,
+        "query",
+        Mock(
+            return_value=[
+                {"vendor_id": "V001", "vendor_name": "Meridian Drilling North"},
+                {"vendor_id": "V009", "vendor_name": "Meridian Drilling South"},
+            ]
+        ),
+    )
+    payload = meridian_payload()
+    payload["header"]["vendor_name"] = "Meridian Drilling"
+    extraction = ContractExtraction.model_validate(payload)
+    extraction.header.vendor_id = "MDS"
+
+    resolved, warnings = vendors_module.resolve_vendor_id(extraction)
+
+    assert resolved.header.vendor_id == "MDS"
+    assert "2 contains matches" in warnings[0]
+
+
+def test_job_runner_persists_ready_result(tmp_path, monkeypatch) -> None:
+    extraction = ContractExtraction.model_validate(meridian_payload())
+    extraction.header.vendor_id = "MDS"
+    resolved = extraction.model_copy(deep=True)
+    resolved.header.vendor_id = "V001"
+    monkeypatch.setattr(
+        jobs_module, "store_pdf", lambda data, key: f"s3a://raw/{key}.pdf"
+    )
+    monkeypatch.setattr(jobs_module, "ocr_pdf", lambda data: [(1, "markdown")])
+    monkeypatch.setattr(
+        jobs_module, "extract", lambda pages: (extraction, [])
+    )
+    monkeypatch.setattr(
+        jobs_module, "resolve_vendor_id", lambda value: (resolved, [])
+    )
+    runner = jobs_module.IngestJobRunner(
+        uploads_dir=tmp_path, max_workers=1
+    )
+    try:
+        job_id = runner.submit(b"%PDF")
+        job = runner.wait(job_id, timeout=5)
+    finally:
+        runner.shutdown()
+
+    assert job["stage"] == "ready"
+    assert job["result"]["extraction"]["header"]["vendor_id"] == "V001"
+    assert job["result"]["pages"] == 1
+    assert set(job["timings"]) == {"storing", "ocr", "extracting"}
+    assert all("seconds" in timing for timing in job["timings"].values())
+    persisted = json.loads((tmp_path / f"{job_id}.json").read_text())
+    assert persisted == job
+
+
+def test_job_runner_records_failed_stage(tmp_path, monkeypatch) -> None:
+    def fail_store(data, key):
+        raise RuntimeError("storage unavailable")
+
+    monkeypatch.setattr(jobs_module, "store_pdf", fail_store)
+    runner = jobs_module.IngestJobRunner(
+        uploads_dir=tmp_path, max_workers=1
+    )
+    try:
+        job_id = runner.submit(b"%PDF")
+        job = runner.wait(job_id, timeout=5)
+    finally:
+        runner.shutdown()
+
+    assert job["stage"] == "failed"
+    assert job["error"] == "storage unavailable"
+    assert "finished_at" in job["timings"]["storing"]

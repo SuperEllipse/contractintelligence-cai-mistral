@@ -51,6 +51,15 @@ class ContractExtraction(ExtractionModel):
     clauses: list[Clause]
 
 
+class HeaderRatesExtraction(ExtractionModel):
+    header: ContractHeader
+    rates: list[RateRow]
+
+
+class ClausesExtraction(ExtractionModel):
+    clauses: list[Clause]
+
+
 def validation_warnings(extraction: ContractExtraction) -> list[str]:
     """Return non-fatal semantic issues in an otherwise valid extraction."""
     warnings: list[str] = []

@@ -8,14 +8,17 @@ import time
 from pathlib import Path
 
 from app.backend.ingest.extract import extract
+from app.backend.ingest.models import ContractExtraction
 from app.backend.ingest.ocr import ocr_pdf
 from app.backend.ingest.storage import store_pdf
 from app.backend.ingest.write import save
 from common.config import get_settings
 
 
-def _print_extraction(extraction: object, warnings: list[str]) -> None:
-    header = extraction.header  # type: ignore[attr-defined]
+def _print_extraction(
+    extraction: ContractExtraction, warnings: list[str]
+) -> None:
+    header = extraction.header
     print("HEADER")
     for name, value in header.model_dump().items():
         print(f"{name}: {value}")
@@ -25,7 +28,7 @@ def _print_extraction(extraction: object, warnings: list[str]) -> None:
         "service_code | description | unit | agreed_rate | valid_from | "
         "valid_to | clause_ref"
     )
-    for row in extraction.rates:  # type: ignore[attr-defined]
+    for row in extraction.rates:
         print(
             f"{row.service_code} | {row.description} | {row.unit} | "
             f"{row.agreed_rate} | {row.valid_from} | {row.valid_to} | "
@@ -33,7 +36,7 @@ def _print_extraction(extraction: object, warnings: list[str]) -> None:
         )
 
     print("\nCLAUSES")
-    for clause in extraction.clauses:  # type: ignore[attr-defined]
+    for clause in extraction.clauses:
         print(
             f"{clause.clause_ref} | {clause.clause_type} | page {clause.page} | "
             f"{clause.clause_text}"
@@ -84,15 +87,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\nSOURCE PDF: {storage_uri}")
 
             started = time.perf_counter()
-            counts = save(
+            result = save(
                 extraction,
                 storage_uri,
                 get_settings().mistral_extract_model,
             )
             timings["write"] = time.perf_counter() - started
+            saved_extraction = result["extraction"]
+            print(
+                "RESOLVED VENDOR_ID: "
+                f"{saved_extraction.header.vendor_id}"
+            )
+            for warning in result["warnings"]:
+                print(f"SAVE WARNING: {warning}")
+            rows_written = result["rows_written"]
             print(
                 "ROWS WRITTEN: "
-                + " / ".join(str(value) for value in counts.values())
+                + " / ".join(str(value) for value in rows_written.values())
             )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
