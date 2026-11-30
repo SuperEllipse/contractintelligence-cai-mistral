@@ -1,10 +1,10 @@
 -- Expected: 3
 SELECT COUNT(*) AS vendor_count FROM contracts_demo.vendors;
 
--- Expected: 340 invoice lines
+-- Expected: 335 invoice lines
 SELECT COUNT(*) AS invoice_line_count FROM contracts_demo.vendor_invoices;
 
--- Expected: 24 distinct invoices for each of V001, V002 and V003
+-- Expected distinct invoices: V001=24, V002=24, V003=23
 SELECT vendor_id, COUNT(DISTINCT invoice_id) AS invoice_count
 FROM contracts_demo.vendor_invoices GROUP BY vendor_id ORDER BY vendor_id;
 
@@ -16,9 +16,9 @@ SELECT 'contract_rate_schedule', COUNT(*) FROM contracts_demo.contract_rate_sche
 UNION ALL
 SELECT 'contract_clauses', COUNT(*) FROM contracts_demo.contract_clauses;
 
--- Before contract load expected: NO_CONTRACT_ON_FILE, 340
+-- Before contract load expected: NO_CONTRACT_ON_FILE, 335
 -- After Meridian sample load: ABOVE_CONTRACT_RATE=5, NOT_IN_RATE_SCHEDULE=3,
--- OK=92, NO_CONTRACT_ON_FILE=240.
+-- OK=92, NO_CONTRACT_ON_FILE=235.
 SELECT variance_status, COUNT(*) AS line_count
 FROM contracts_demo.v_invoice_rate_variance
 GROUP BY variance_status ORDER BY variance_status;

@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from seed.generate import generate
+from seed.generate import INVOICE_DATE_CAP, generate
 from seed.load import split_sql
 from seed.main import EXPECTED_PATH, SQL_DIR, write_artifacts
 from seed.make_pdfs import make_pdfs
@@ -83,10 +83,14 @@ def test_invoice_counts_and_contract_references() -> None:
     assert {vendor: len(ids) for vendor, ids in invoices.items()} == {
         "V001": 24,
         "V002": 24,
-        "V003": 24,
+        "V003": 23,
     }
     assert all(
         row[3] == vendor_contract[row[2]] for row in data["vendor_invoices"]
+    )
+    assert max(row[4] for row in data["vendor_invoices"]) <= INVOICE_DATE_CAP
+    assert not any(
+        row[0] == "INV-V003-2026-12" for row in data["vendor_invoices"]
     )
 
 

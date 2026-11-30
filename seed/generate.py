@@ -52,6 +52,8 @@ CLAUSE_COLUMNS = (
     "clause_text",
 )
 
+INVOICE_DATE_CAP = date(2026, 11, 30)
+
 VENDORS = [
     ("V001", "Meridian Drilling Services", "Drilling contractor", "United States"),
     ("V002", "Halden Subsea Inspection", "Subsea inspection", "Norway"),
@@ -241,7 +243,10 @@ def _months(start: date, count: int = 24) -> list[date]:
     result = []
     year, month = start.year, start.month
     for _ in range(count):
-        result.append(date(year, month, min(15, monthrange(year, month)[1])))
+        invoice_date = date(year, month, min(15, monthrange(year, month)[1]))
+        if invoice_date > INVOICE_DATE_CAP:
+            break
+        result.append(invoice_date)
         month += 1
         if month == 13:
             month, year = 1, year + 1

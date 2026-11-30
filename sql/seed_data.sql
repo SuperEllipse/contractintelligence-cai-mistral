@@ -343,9 +343,4 @@ INSERT INTO contracts_demo.vendor_invoices (invoice_id, line_no, vendor_id, cont
 ('INV-V003-2026-11', 2, 'V003', 'CML-FA-2025-004', '2026-11-15', 'AHTS-DAY', 'Anchor handling vessel', 9, 'day', 43575.00, 392175.00, 'USD'),
 ('INV-V003-2026-11', 3, 'V003', 'CML-FA-2025-004', '2026-11-15', 'PORT-CALL', 'Port call service', 1, 'call', 6825.00, 6825.00, 'USD'),
 ('INV-V003-2026-11', 4, 'V003', 'CML-FA-2025-004', '2026-11-15', 'DECK-CARGO', 'Deck cargo handling', 20, 'tonne', 152.25, 3045.00, 'USD'),
-('INV-V003-2026-11', 5, 'V003', 'CML-FA-2025-004', '2026-11-15', 'FUEL-M3', 'Marine fuel supplied', 18, 'm3', 850.50, 15309.00, 'USD'),
-('INV-V003-2026-12', 1, 'V003', 'CML-FA-2025-004', '2026-12-15', 'PSV-DAY', 'Platform supply vessel', 5, 'day', 33600.00, 168000.00, 'USD'),
-('INV-V003-2026-12', 2, 'V003', 'CML-FA-2025-004', '2026-12-15', 'AHTS-DAY', 'Anchor handling vessel', 21, 'day', 43575.00, 915075.00, 'USD'),
-('INV-V003-2026-12', 3, 'V003', 'CML-FA-2025-004', '2026-12-15', 'PORT-CALL', 'Port call service', 1, 'call', 6825.00, 6825.00, 'USD'),
-('INV-V003-2026-12', 4, 'V003', 'CML-FA-2025-004', '2026-12-15', 'DECK-CARGO', 'Deck cargo handling', 11, 'tonne', 152.25, 1674.75, 'USD'),
-('INV-V003-2026-12', 5, 'V003', 'CML-FA-2025-004', '2026-12-15', 'FUEL-M3', 'Marine fuel supplied', 7, 'm3', 850.50, 5953.50, 'USD');
+('INV-V003-2026-11', 5, 'V003', 'CML-FA-2025-004', '2026-11-15', 'FUEL-M3', 'Marine fuel supplied', 18, 'm3', 850.50, 15309.00, 'USD');

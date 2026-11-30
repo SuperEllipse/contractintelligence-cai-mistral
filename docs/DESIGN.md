@@ -251,8 +251,9 @@ Planted Meridian overbilling (total **USD 264,300**):
 | P2 | Standby days billed at operating rate | Nov 2025 (6 days), Feb 2026 (4 days) | DR-STBY 10 days × (37,800 − 30,240) | 75,600 | 8.4 Standby |
 | P3 | Charge not in contract | Jan, Feb, Mar 2026 | `FUEL-SUR` "Fuel surcharge" 3 × 12,500 | 37,500 | 8.2 Invoicing |
  
-Volumes: one invoice per vendor per month in term (Meridian: 24, Jul 2024–Jun 2026),
-3–6 lines each, ~350 lines total. Invoice ids like `INV-V001-2025-04`.
+Volumes: one invoice per vendor per month in term through the data snapshot date
+2026-11-30 (Meridian: 24, Jul 2024–Jun 2026; no generated invoice date is later than
+2026-11-30), 3–6 lines each, ~350 lines total. Invoice ids like `INV-V001-2025-04`.
 `seed/expected_answers.json`: overall total, per pattern, per invoice.
  
 Contract PDFs (`reportlab`, 6–8 pages each, `sample_contracts/<contract_ref>.pdf`):
