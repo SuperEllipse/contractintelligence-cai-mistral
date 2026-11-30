@@ -51,10 +51,16 @@ Never reuse one for the other.
   `TransportSecuritySettings(enable_dns_rebinding_protection=False)`.
 - For Mistral to reach an Application, the Application must have **unauthenticated
   access** enabled. Our own `MCP_API_KEY` check replaces Workbench sign-in.
-Verified 30 Nov 2026: data lake writes with `hdfs dfs -put` to `CONTRACTS_RAW_PATH` from a
-session with the Spark add-on. Not yet verified: Impala access from Cloudera AI with impyla.
-`scripts/check_connectivity.py` checks both.
-
+Verified 30 Nov 2026 (`make check` all PASS): Mistral, Impala reader and writer through
+impyla (HTTP transport, LDAP), and data lake writes with `hdfs dfs -put` to
+`CONTRACTS_RAW_PATH` from a session with the Spark add-on.
+ 
+Impala lessons: use the **workload user name** (e.g. `vishrajagopalan`, as shown by
+`$HADOOP_USER_NAME`), not the short home-folder name or email, and the workload password
+(single-quoted in `.env`). A 401 means wrong user or password; a 503 or a closed
+connection usually means the Virtual Warehouse is suspended or starting. Wake it (any query
+in Hue) before demos, or raise its auto-suspend timeout.
+ 
 Data lake storage decision: PDFs are written through Cloudera's Hadoop file system client,
 governed by Ranger and IDBroker, not with AWS keys. The demo writes to
 `s3a://go01-demo/user/vishr/data/contracts-demo/raw/`; a private cloud deployment changes only the path
