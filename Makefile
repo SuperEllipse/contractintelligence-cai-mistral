@@ -1,4 +1,4 @@
-.PHONY: install test check seed seed-reset sql verify-sql agent smoke vendor
+.PHONY: install test check seed seed-reset demo-reset preflight sql verify-sql agent smoke vendor
 
 install:
 	python -m pip install -r requirements.txt
@@ -14,6 +14,12 @@ seed:
 
 seed-reset:
 	python seed/main.py --reset
+
+demo-reset:
+	python scripts/demo_reset.py
+
+preflight:
+	@python scripts/preflight.py
 
 sql:
 	@test -n "$(FILE)" || (echo "Usage: make sql FILE=sql/xyz.sql" >&2; exit 2)

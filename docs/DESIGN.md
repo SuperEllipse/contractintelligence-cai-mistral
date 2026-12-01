@@ -124,10 +124,13 @@ cai-mistralstudio-mcp/
 ```
 
 Cloudera AI deployment:
-- Job `seed-data`: `seed/main.py` (run once; `--reset` to rebuild).
-- Application `iceberg-mcp` (subdomain `iceberg-mcp`, unauthenticated access ON): `mcp_server/start_mcp.py`.
-- Application `contract-intel` (subdomain `contract-intel`, Workbench sign-in ON): `app/start_app.py`.
-- Runtime: PBJ Workbench, Python 3.12, Standard.
+- Job `seed-data`: `seed/main.py` (run once; `--reset` to rebuild), PBJ Workbench,
+  Python 3.12 Standard, no Spark add-on.
+- Application `iceberg-mcp` (subdomain `iceberg-mcp`, unauthenticated access ON):
+  `mcp_server/start_mcp.py`, PBJ Workbench, Python 3.12 Standard, no Spark add-on.
+- Application `contract-intel` (subdomain `contract-intel`, Workbench sign-in ON):
+  `app/start_app.py`, PBJ Workbench, Python 3.12 Standard with the matching Spark 3.5.1
+  add-on, which supplies `hdfs`.
 
 ## 5. Configuration (environment variables)
 
@@ -152,6 +155,8 @@ Cloudera AI deployment:
 | `MISTRAL_EXTRACT_MODE` | app | default `split`; `single` remains selectable |
 | `MISTRAL_OCR_MODEL` | app | `mistral-ocr-latest` |
 | `CONTRACTS_RAW_PATH` | app | data lake folder for PDFs, e.g. `s3a://go01-demo/user/vishr/data/contracts-demo/raw/`. Private cloud: `ofs://<ozone-service>/<volume>/<bucket>/contracts-demo/raw/`. No cloud keys: access is the workload user via IDBroker + Ranger |
+| `APP_PUBLIC_URL` | preflight only | optional deployed `contract-intel` base URL; when set, `make preflight` checks `/api/health` |
+| `CDSW_APP_PORT` | Applications | injected by Cloudera AI; never set manually |
 
 ## 6. Data model (database `contracts_demo`, Iceberg v2, created through Impala)
 
@@ -453,3 +458,27 @@ Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 6. App: asking before upload → "no contract on file"; upload Meridian PDF → 9 rate rows →
    confirm → ask → USD 264,300 split 151,200 / 75,600 / 37,500 with clauses 7.3, 8.4, 8.2;
    same total in 5 consecutive runs; control vendors show no overbilling.
+
+## 12. Deployment and final verification
+
+`.project-metadata.yaml` defines PBJ Workbench Python 3.12 Standard for all entities.
+The dependency job, `seed-data`, and `iceberg-mcp` use no Spark add-on.
+`contract-intel` alone uses the matching Spark 3.5.1 add-on for the Hadoop CLI.
+`iceberg-mcp` sets `bypass_authentication: true` and enforces `MCP_API_KEY`; the web app
+keeps Workbench sign-in enabled. A new project may import the metadata from git; an
+existing project creates the same job and Applications manually. Connector registration
+and agent setup happen after the MCP public URL exists.
+
+Before every demo, `make preflight` runs connectivity, SQL-path verification, the
+table-only agent smoke test, MCP health, optional app health, then `make demo-reset`.
+The reset verifies contract tables at 0/0/0, warms Impala, and reports
+`Demo ready: no contract on file`.
+
+Final verified figures (30 Nov 2026):
+- 335 deterministic invoice lines and USD 264,300 planted Meridian overbilling.
+- Structured extraction means: 171.466 s (`mistral-large-4`, single), 9.265 s
+  (`mistral-medium-latest`, single), and 5.648 s (`mistral-medium-latest`, split).
+- Final three-contract split extraction timings: 5.561 s Meridian, 6.132 s Halden,
+  5.624 s Coastline, with exact 9/10/10 rate rows and no warnings.
+- Representative full agent ask latency: 34.706 s; the asynchronous ask-job API avoids
+  the Workbench proxy's 30-second request threshold.

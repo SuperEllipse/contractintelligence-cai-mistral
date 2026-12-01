@@ -96,6 +96,11 @@ def run_question(client: Any, agent_id: str, question: str) -> tuple[int, str, f
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--overbilling-only", action="store_true")
+    parser.add_argument(
+        "--tables-only",
+        action="store_true",
+        help="ask only the table-list question and require a tool call",
+    )
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--require-total", action="store_true")
     parser.add_argument(
@@ -130,6 +135,14 @@ def main() -> int:
                 client, settings.mistral_agent_id, TABLE_QUESTION
             )
             table_tool_seen = table_tool_count > 0
+            if args.tables_only:
+                if not table_tool_seen:
+                    print(
+                        "FAIL: table question produced no tool.execution entry",
+                        file=sys.stderr,
+                    )
+                    return 1
+                return 0
 
         totals_ok = True
         for run in range(1, args.repeat + 1):

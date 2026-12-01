@@ -1,1 +1,166 @@
-# Cloudera AI project definition implemented in step 6.
+name: Contract Intelligence - Cloudera and Mistral
+description: >-
+  Extract contract terms with Mistral, store them in governed Cloudera Iceberg
+  tables, and investigate vendor invoice overbilling through an MCP agent.
+author: SuperEllipse
+date: "2026-12-01"
+specification_version: 1.0
+prototype_version: 1.0
+
+environment_variables:
+  IMPALA_HOST:
+    default: ""
+    description: CDW Impala Virtual Warehouse host from its JDBC URL.
+    required: true
+  IMPALA_PORT:
+    default: "443"
+    description: Impala HTTPS port.
+  IMPALA_HTTP_PATH:
+    default: cliservice
+    description: Impala HTTP transport path.
+  IMPALA_READER_USER:
+    default: ""
+    description: Workload user with SELECT on contracts_demo.
+    required: true
+  IMPALA_READER_PASSWORD:
+    default: ""
+    description: Workload password for the Impala reader user (secret).
+    required: true
+  IMPALA_WRITER_USER:
+    default: ""
+    description: Workload user with ALL on contracts_demo and CREATE DATABASE.
+    required: true
+  IMPALA_WRITER_PASSWORD:
+    default: ""
+    description: Workload password for the Impala writer user (secret).
+    required: true
+  IMPALA_DATABASE:
+    default: contracts_demo
+    description: Iceberg database used by the demo.
+  MCP_API_KEY:
+    default: ""
+    description: Static connector bearer secret, at least 32 characters.
+    required: true
+  MCP_PUBLIC_URL:
+    default: ""
+    description: Public iceberg-mcp URL ending in /mcp; set after deployment.
+  MCP_MAX_ROWS:
+    default: "500"
+    description: Maximum rows returned by execute_query.
+  MISTRAL_API_KEY:
+    default: ""
+    description: Mistral API secret with Private and shared connectors scope.
+    required: true
+  MISTRAL_URL:
+    default: https://api.mistral.cloudera-applied-ai.com
+    description: Mistral API base URL.
+  MISTRAL_AGENT_NAME:
+    default: contract-overbilling-analyst
+    description: Idempotent Mistral agent name.
+  MISTRAL_AGENT_ID:
+    default: ""
+    description: Agent ID printed by agent/setup_agent.py; optional name lookup fallback.
+  MISTRAL_CONNECTOR_NAME:
+    default: contracts_demo_mcp
+    description: Mistral Studio MCP connector name.
+  MISTRAL_AGENT_MODEL:
+    default: mistral-large-4
+    description: Model used by the contract analysis agent.
+  MISTRAL_EXTRACT_MODEL:
+    default: mistral-medium-latest
+    description: Model used for structured contract extraction.
+  MISTRAL_EXTRACT_MODE:
+    default: split
+    description: Extraction mode, split (default) or single.
+  MISTRAL_OCR_MODEL:
+    default: mistral-ocr-latest
+    description: Model used to OCR uploaded PDFs.
+  CONTRACTS_RAW_PATH:
+    default: "s3a://go01-demo/user/<workload-user>/data/contracts-demo/raw/"
+    description: >-
+      Ranger-writable PDF folder ending in /; replace <workload-user>.
+      Private cloud may use an ofs:// path.
+    required: true
+  APP_PUBLIC_URL:
+    default: ""
+    description: Optional deployed contract-intel base URL used by make preflight.
+  CDSW_APP_PORT:
+    default: ""
+    description: Platform-injected Application listen port; do not set manually.
+
+runtimes:
+  - editor: PBJ Workbench
+    kernel: Python 3.12
+    edition: Standard
+  - editor: PBJ Workbench
+    kernel: Python 3.12
+    edition: Standard
+    addons:
+      - Spark 3.5.1 - CDP 7.2.18
+
+tasks:
+  - type: create_job
+    name: Install dependencies
+    entity_label: install-dependencies
+    script: scripts/install_dependencies.py
+    kernel: python3
+    cpu: 1
+    memory: 4
+    timeout: 20
+    short_summary: Install pinned Python packages and vendored frontend assets.
+    runtimes:
+      - editor: PBJ Workbench
+        kernel: Python 3.12
+        edition: Standard
+  - type: run_job
+    entity_label: install-dependencies
+
+  - type: create_job
+    name: seed-data
+    entity_label: seed-data
+    script: seed/main.py
+    kernel: python3
+    cpu: 1
+    memory: 2
+    timeout: 20
+    short_summary: Create Iceberg objects, deterministic invoices, and sample PDFs.
+    runtimes:
+      - editor: PBJ Workbench
+        kernel: Python 3.12
+        edition: Standard
+  - type: run_job
+    entity_label: seed-data
+
+  - type: start_application
+    name: iceberg-mcp
+    entity_label: iceberg-mcp
+    subdomain: iceberg-mcp
+    script: mcp_server/start_mcp.py
+    kernel: python3
+    bypass_authentication: true
+    static_subdomain: true
+    cpu: 1
+    memory: 2
+    short_summary: Serve authenticated MCP tools over an unauthenticated Workbench route.
+    runtimes:
+      - editor: PBJ Workbench
+        kernel: Python 3.12
+        edition: Standard
+
+  - type: start_application
+    name: contract-intel
+    entity_label: contract-intel
+    subdomain: contract-intel
+    script: app/start_app.py
+    kernel: python3
+    bypass_authentication: false
+    static_subdomain: true
+    cpu: 2
+    memory: 4
+    short_summary: Serve the signed-in contract upload and analysis web application.
+    runtimes:
+      - editor: PBJ Workbench
+        kernel: Python 3.12
+        edition: Standard
+        addons:
+          - Spark 3.5.1 - CDP 7.2.18
