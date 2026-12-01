@@ -339,7 +339,8 @@ Backend: FastAPI, one process, serves the API and the static frontend.
 | POST | `/api/contracts/upload` | accept the multipart PDF, enqueue ingestion, and return `{job_id}` immediately |
 | GET | `/api/contracts/jobs/{job_id}` | return `{stage, timings, result?, error?}`; `result` contains `storage_uri, extraction, warnings, pages` when ready |
 | POST | `/api/contracts/{job_id}/confirm` | body = (possibly edited) extraction → validate and resolve vendor id again → delete + insert for that `contract_ref` → `{rows_written, extraction, warnings}` |
-| POST | `/api/ask` | `{question, conversation_id?}` → start or append conversation with the agent → `{answer_markdown, conversation_id, tool_calls: [{name, arguments, sql?}]}` |
+| POST | `/api/ask` | `{question, conversation_id?}` → enqueue an agent conversation and return `{job_id}` immediately |
+| GET | `/api/ask/jobs/{job_id}` | return `{stage, timings, result?, error?}`; `result` contains `{answer_markdown, conversation_id, tool_calls: [{name, arguments, sql?}]}` when ready |
 
 Ingestion details:
 - `storage.py`: write the PDF to a temp file, then
@@ -375,6 +376,10 @@ Ingestion details:
   `./uploads/<job_id>.json`. A job progresses `storing -> ocr -> extracting -> ready`, or
   `failed`, with UTC timestamps and elapsed seconds for each completed stage. The request
   thread only validates/copies the upload and enqueues the work.
+- Agent questions use the same bounded background-job pattern because the representative
+  full overbilling answer took 34.706 seconds in the live step 5 check, over the 30-second
+  Workbench proxy threshold. The UI polls every 2 seconds; ask jobs progress
+  `answering -> ready`, or `failed`, and include elapsed seconds.
 - `write.py`: writer user; `DELETE FROM` the 3 contract tables `WHERE contract_ref = ...`,
   then batched `INSERT`. All values through parameter binding / a tested escaper; no raw
   f-string SQL.
@@ -396,7 +401,7 @@ Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
 `app/frontend/vendor/`, no CDN at runtime), plus `marked` for rendering answers.
 - Header "Contract Intelligence · Cloudera × Mistral"; health dots (Impala, Mistral, Data lake, Agent).
 - Tab **Upload contract**: drag-and-drop PDF → step indicator (Storing in data lake → Reading
-  with Mistral OCR → Extracting terms with Mistral Large) → review panel: header fields,
+  with Mistral OCR → Extracting terms with Mistral Medium) → review panel: header fields,
   editable rate table, clauses (collapsible), warnings → **Confirm and save to Iceberg** →
   success with row counts; list of loaded contracts.
 - Tab **Ask your data**: chat thread; three suggested questions ("How much has Meridian

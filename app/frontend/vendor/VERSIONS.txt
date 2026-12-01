@@ -1,0 +1,10 @@
+react 18.3.1
+react-dom 18.3.1
+@babel/standalone 7.28.5
+marked 16.4.2
+
+SHA-256
+d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd  react.production.min.js
+35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d  react-dom.production.min.js
+f72cb977ba7831ffb8160a4f5b74dda91567e11ec09665d6c8fc8b7dc1ab5eaf  babel.min.js
+2e20e86f0a13107ae9bf00675894bbb573716a8e5b4fde612eacaff1e404c128  marked.umd.js
