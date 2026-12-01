@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -47,9 +48,9 @@ def _text(value: Any) -> str:
     return ""
 
 
-def print_response(question: str, response: Any) -> tuple[bool, str]:
+def print_response(question: str, response: Any) -> tuple[int, str]:
     print(f"\nQUESTION: {question}")
-    tool_seen = False
+    tool_count = 0
     answers: list[str] = []
     for index, entry in enumerate(_outputs(response), start=1):
         data = _dump(entry)
@@ -59,7 +60,7 @@ def print_response(question: str, response: Any) -> tuple[bool, str]:
         print(f"\nOUTPUT {index}: type={entry_type}" + (f" name={name}" if name else ""))
         print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
         if entry_type == "tool.execution":
-            tool_seen = True
+            tool_count += 1
             if isinstance(arguments, str):
                 try:
                     arguments = json.loads(arguments)
@@ -76,7 +77,20 @@ def print_response(question: str, response: Any) -> tuple[bool, str]:
     answer = answers[-1] if answers else ""
     print("\nAGENT ANSWER (FULL):")
     print(answer or "<no message.output answer>")
-    return tool_seen, answer
+    return tool_count, answer
+
+
+def run_question(client: Any, agent_id: str, question: str) -> tuple[int, str, float]:
+    """Run one fresh conversation and report its observable performance."""
+    started = time.perf_counter()
+    response = client.beta.conversations.start(
+        agent_id=agent_id,
+        inputs=question,
+    )
+    elapsed = time.perf_counter() - started
+    tool_count, answer = print_response(question, response)
+    print(f"METRICS: duration_seconds={elapsed:.3f} tool_calls={tool_count}")
+    return tool_count, answer, elapsed
 
 
 def parse_args() -> argparse.Namespace:
@@ -84,6 +98,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--overbilling-only", action="store_true")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--require-total", action="store_true")
+    parser.add_argument(
+        "--question",
+        help="ask this question in a fresh conversation instead of the default smoke test",
+    )
     return parser.parse_args()
 
 
@@ -95,23 +113,33 @@ def main() -> int:
         return 2
     try:
         client = get_client()
+        if args.question:
+            for run in range(1, args.repeat + 1):
+                if args.repeat > 1:
+                    print(f"\n===== CUSTOM RUN {run}/{args.repeat} =====")
+                run_question(
+                    client,
+                    settings.mistral_agent_id,
+                    args.question,
+                )
+            return 0
+
         table_tool_seen = True
         if not args.overbilling_only:
-            response = client.beta.conversations.start(
-                agent_id=settings.mistral_agent_id,
-                inputs=TABLE_QUESTION,
+            table_tool_count, _, _ = run_question(
+                client, settings.mistral_agent_id, TABLE_QUESTION
             )
-            table_tool_seen, _ = print_response(TABLE_QUESTION, response)
+            table_tool_seen = table_tool_count > 0
 
         totals_ok = True
         for run in range(1, args.repeat + 1):
             if args.repeat > 1:
                 print(f"\n===== OVERBILLING RUN {run}/{args.repeat} =====")
-            response = client.beta.conversations.start(
-                agent_id=settings.mistral_agent_id,
-                inputs=OVERBILLING_QUESTION,
+            _, answer, _ = run_question(
+                client,
+                settings.mistral_agent_id,
+                OVERBILLING_QUESTION,
             )
-            _, answer = print_response(OVERBILLING_QUESTION, response)
             has_total = "264,300" in answer
             totals_ok = totals_ok and has_total
             print(f"EXPECTED TOTAL: {'PASS' if has_total else 'NOT PRESENT'} (USD 264,300)")
