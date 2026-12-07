@@ -17,6 +17,63 @@ server exposes two read-only tools backed by an Impala reader identity:
 Application; a separate 32-character-or-longer `MCP_API_KEY` protects `/mcp`.
 The analyst-facing `contract-intel` Application keeps Workbench sign-in enabled.
 
+```mermaid
+flowchart LR
+    subgraph USER["Contracts analyst"]
+        BROWSER["Browser<br/>Workbench sign-in"]
+    end
+
+    subgraph CAI["Cloudera AI Workbench"]
+        APP["contract-intel Application<br/>React + FastAPI"]
+        INGEST["Ingestion job<br/>store → OCR → extract → review"]
+        SEED["seed-data job<br/>vendors + invoice lines"]
+        MCP["iceberg-mcp Application<br/>FastMCP: get_schema + execute_query"]
+    end
+
+    subgraph LAKEHOUSE["Cloudera data lakehouse"]
+        GOVERN["SDX governance<br/>Workload identity + IDBroker + Ranger"]
+        RAW[("Raw contract PDFs<br/>CONTRACTS_RAW_PATH")]
+        IMPALA["CDW Impala virtual warehouse<br/>LDAP reader + writer identities"]
+        ICEBERG[("Governed Iceberg tables<br/>vendors · invoices · contracts<br/>rates · clauses · variance view")]
+    end
+
+    subgraph MISTRAL["Mistral AI suite / Studio"]
+        OCR["Mistral OCR"]
+        EXTRACT["Mistral Medium<br/>structured extraction"]
+        AGENT["Contract compliance agent<br/>Mistral Studio"]
+        CONNECTOR["Custom MCP connector<br/>contracts_demo_mcp"]
+    end
+
+    BROWSER -->|"1 · Upload contract PDF"| APP
+    APP --> INGEST
+    INGEST -->|"2 · hdfs dfs -put<br/>workload identity"| GOVERN
+    GOVERN --> RAW
+    INGEST -->|"3 · PDF data URL"| OCR
+    OCR -->|"Page markdown"| EXTRACT
+    EXTRACT -.->|"Structured terms for review"| APP
+    APP -.->|"Header · rates · clauses"| BROWSER
+    BROWSER -->|"4 · Confirm approved terms"| APP
+    APP -->|"Impala writer<br/>DELETE + INSERT"| IMPALA
+    SEED -->|"Impala writer<br/>seed reference data"| IMPALA
+    IMPALA <--> ICEBERG
+    GOVERN -.->|"Ranger authorization"| IMPALA
+
+    BROWSER -->|"5 · Ask contract question"| APP
+    APP -->|"Mistral Conversations API"| AGENT
+    AGENT -->|"Tool call:<br/>contracts_demo_mcp_execute_query"| CONNECTOR
+    CONNECTOR -->|"6 · HTTPS /mcp<br/>Bearer MCP_API_KEY"| MCP
+    MCP -->|"Read-only SQL<br/>Impala reader"| IMPALA
+    IMPALA -.->|"Governed query rows"| MCP
+    MCP -.->|"tool.execution result"| CONNECTOR
+    CONNECTOR -.-> AGENT
+    AGENT -.->|"7 · Answer with totals,<br/>invoices and clauses"| APP
+    APP -.-> BROWSER
+```
+
+The upper path ingests and governs contract data; the lower path answers questions without
+copying Iceberg data into Mistral. Mistral receives only the document sent for OCR/extraction
+and the bounded SQL results returned through the MCP connector.
+
 The repository creates one no-Spark seed job and two Applications:
 
 - `seed-data`: PBJ Workbench, Python 3.12, Standard, no Spark add-on.
