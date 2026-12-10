@@ -75,6 +75,12 @@ environment_variables:
   MISTRAL_OCR_MODEL:
     default: mistral-ocr-latest
     description: Model used to OCR uploaded PDFs.
+  OCR_CONFIDENCE_ORANGE_THRESHOLD:
+    default: "0.80"
+    description: Source OCR confidence orange threshold, below the green threshold.
+  OCR_CONFIDENCE_GREEN_THRESHOLD:
+    default: "0.95"
+    description: Source OCR confidence green threshold, at most 1.
   CONTRACTS_RAW_PATH:
     default: "s3a://go01-demo/user/<workload-user>/data/contracts-demo/raw/"
     description: >-

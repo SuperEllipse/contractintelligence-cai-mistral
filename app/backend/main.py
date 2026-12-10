@@ -27,7 +27,7 @@ from common.impala import query
 from common.mistral_client import get_client
 
 LOGGER = logging.getLogger(__name__)
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 FRONTEND = ROOT / "app" / "frontend"
 PDF_LIMIT_BYTES = 25 * 1024 * 1024
 

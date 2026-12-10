@@ -447,6 +447,34 @@ Frontend: React 18 without a build step (UMD + Babel standalone, vendored in
   "New conversation" button.
 - Plain CSS, clean and professional; no UI framework.
 
+### OCR source confidence (2026-12-10)
+
+The OCR-confidence feature retains both extraction modes and the local ingestion job
+runner. `ocr_document()` requests `include_blocks=True` and block confidence, preserves
+source text, model, bounds, and average/minimum content scores, and assigns page-local
+block identifiers. `ocr_pdf()` remains a page-markdown compatibility helper.
+
+Header, rate, and clause schemas carry optional `evidence` entries: field name, derived
+flag, and page/block/quote references. Extraction receives source markers inserted into
+matching OCR text; the complete page text is preserved without duplicating block content.
+Unaligned blocks remain unmarked. The backend validates source IDs and quotes, then uses
+the lowest average content confidence across all cited blocks. Invalid references,
+duplicate field evidence, or any missing source score produce unknown confidence. Scores
+must be finite and in [0, 1]; no model-generated confidence or guessed score rescaling.
+
+The job result contains separate `confidence` and `ocr` metadata in its local JSON
+snapshot. Existing Iceberg writes still select explicit data columns. Governed vendor ID
+resolution removes OCR evidence for that ID. The frontend excludes evidence metadata from
+editable header fields, renders green/orange/red source-confidence bars (defaults
+0.95/0.80 thresholds), and uses grey for unavailable or analyst-edited values. Derived
+values are labeled; source recognition is explicitly not interpretation accuracy.
+Edited field evidence is removed from the confirmation payload. Removing a rate row also
+removes its UI confidence/original-value entry, maintaining alignment.
+
+This feature requires compatible OCR 4+ block capabilities on the configured endpoint.
+No live validation or tests were run during implementation. See README for the manual
+test checklist and `docs/UPGRADE_PLAN.md` for later workflow orchestration work.
+
 ## 11. Acceptance (definition of done)
 
 1. `pytest` passes offline (generator totals 151,200 / 75,600 / 37,500 / 264,300; SQL guard;

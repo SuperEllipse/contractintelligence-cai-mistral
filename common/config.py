@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -47,6 +48,8 @@ class Settings:
     mistral_extract_mode: str
     mistral_ocr_model: str
     contracts_raw_path: str | None
+    ocr_confidence_orange_threshold: float
+    ocr_confidence_green_threshold: float
 
 
 _DEFAULTS = {
@@ -61,6 +64,8 @@ _DEFAULTS = {
     "MISTRAL_EXTRACT_MODEL": "mistral-medium-latest",
     "MISTRAL_EXTRACT_MODE": "split",
     "MISTRAL_OCR_MODEL": "mistral-ocr-latest",
+    "OCR_CONFIDENCE_ORANGE_THRESHOLD": "0.80",
+    "OCR_CONFIDENCE_GREEN_THRESHOLD": "0.95",
 }
 
 _REQUIRED = {
@@ -111,12 +116,25 @@ def get_settings() -> Settings:
     values: dict[str, object] = {}
     integer_fields = {"impala_port": "IMPALA_PORT", "mcp_max_rows": "MCP_MAX_ROWS"}
     for field in fields(Settings):
+        if field.name.startswith("ocr_confidence_"):
+            name = field.name.upper()
+            try:
+                value = float(os.getenv(name, _DEFAULTS[name]))
+            except ValueError as exc:
+                raise ConfigurationError(f"{name} must be a number between 0 and 1") from exc
+            if not math.isfinite(value) or not 0 <= value <= 1:
+                raise ConfigurationError(f"{name} must be a number between 0 and 1")
+            values[field.name] = value
+            continue
         if field.name in integer_fields:
             values[field.name] = _integer(integer_fields[field.name])
             continue
         env_name = field.name.upper()
         values[field.name] = os.getenv(env_name, _DEFAULTS.get(env_name)) or None
-    return Settings(**values)  # type: ignore[arg-type]
+    settings = Settings(**values)  # type: ignore[arg-type]
+    if settings.ocr_confidence_orange_threshold >= settings.ocr_confidence_green_threshold:
+        raise ConfigurationError("OCR confidence orange threshold must be below green threshold")
+    return settings
 
 
 def settings_for(

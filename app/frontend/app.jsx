@@ -102,8 +102,40 @@ function Steps({ job }) {
   );
 }
 
+function ConfidenceField({ info, edited = false, children }) {
+  const score = info?.score;
+  const scored = !edited && typeof score === "number" && Number.isFinite(score);
+  const level = scored && ["high", "medium", "low"].includes(info?.level)
+    ? info.level : "unknown";
+  const pages = [...new Set((info?.sources || []).map((source) => source.page))];
+  const description = edited
+    ? "Edited by analyst; original OCR confidence does not apply to this value."
+    : [
+        scored ? `Source OCR confidence: ${(score * 100).toFixed(1)}% (${level}).` : "Source OCR confidence unavailable.",
+        info?.reason || "No verified OCR evidence.",
+        "This measures source-block recognition, not field accuracy or contract interpretation.",
+        pages.length ? `Source pages: ${pages.join(", ")}.` : "",
+        info?.derived ? "Derived value: supporting text confidence does not validate the calculation." : "",
+        ...(info?.sources || []).slice(0, 3).map((source) =>
+          `Page ${source.page}, ${source.block_id}: ${source.quote.slice(0, 180)}`
+        ),
+      ].filter(Boolean).join("\n");
+  return (
+    <div className="confidence-field">
+      <i className={`confidence-bar ${level}`} role="img" aria-label={description} title={description} tabIndex={0} />
+      <div className="confidence-value">
+        {children}
+        {edited ? <small className="confidence-note">Edited</small>
+          : info?.derived && <small className="confidence-note">Derived</small>}
+      </div>
+    </div>
+  );
+}
+
 function ReviewPanel({ result, jobId, onSaved }) {
   const [extraction, setExtraction] = useState(result.extraction);
+  const [originalRates, setOriginalRates] = useState(result.extraction.rates);
+  const [rateConfidence, setRateConfidence] = useState(result.confidence?.rates || []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const header = extraction.header;
@@ -111,7 +143,11 @@ function ReviewPanel({ result, jobId, onSaved }) {
   function updateHeader(key, value) {
     setExtraction((current) => ({
       ...current,
-      header: { ...current.header, [key]: value },
+      header: {
+        ...current.header,
+        [key]: value,
+        evidence: (current.header.evidence || []).filter((item) => item.field !== key),
+      },
     }));
   }
 
@@ -119,12 +155,17 @@ function ReviewPanel({ result, jobId, onSaved }) {
     setExtraction((current) => ({
       ...current,
       rates: current.rates.map((rate, rateIndex) =>
-        rateIndex === index ? { ...rate, [key]: value } : rate
+        rateIndex === index ? {
+          ...rate, [key]: value,
+          evidence: (rate.evidence || []).filter((item) => item.field !== key),
+        } : rate
       ),
     }));
   }
 
   function removeRate(index) {
+    setOriginalRates((current) => current.filter((_, rowIndex) => rowIndex !== index));
+    setRateConfidence((current) => current.filter((_, rowIndex) => rowIndex !== index));
     setExtraction((current) => ({
       ...current,
       rates: current.rates.filter((_, rateIndex) => rateIndex !== index),
@@ -163,11 +204,23 @@ function ReviewPanel({ result, jobId, onSaved }) {
           <ul>{result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
         </div>
       )}
+      <div className="confidence-legend" aria-label="OCR confidence legend">
+        <span><i className="confidence-key high" /> High</span>
+        <span><i className="confidence-key medium" /> Review</span>
+        <span><i className="confidence-key low" /> Low</span>
+        <span><i className="confidence-key unknown" /> Unknown / edited</span>
+        <small>Source OCR recognition only · hover or focus a bar for evidence</small>
+      </div>
       <div className="field-grid">
-        {Object.entries(header).map(([key, value]) => (
+        {Object.entries(header).filter(([key]) => key !== "evidence").map(([key, value]) => (
           <label key={key}>
             <span>{key.replaceAll("_", " ")}</span>
-            <input value={value ?? ""} onChange={(event) => updateHeader(key, event.target.value)} />
+            <ConfidenceField
+              info={result.confidence?.header?.[key]}
+              edited={String(value ?? "") !== String(result.extraction.header[key] ?? "")}
+            >
+              <input value={value ?? ""} onChange={(event) => updateHeader(key, event.target.value)} />
+            </ConfidenceField>
           </label>
         ))}
       </div>
@@ -188,11 +241,16 @@ function ReviewPanel({ result, jobId, onSaved }) {
               <tr key={`${rate.service_code}-${index}`}>
                 {["service_code", "description", "unit", "agreed_rate", "valid_from", "valid_to", "clause_ref"].map((key) => (
                   <td key={key}>
-                    <input
-                      aria-label={`${key} row ${index + 1}`}
-                      value={rate[key] ?? ""}
-                      onChange={(event) => updateRate(index, key, event.target.value)}
-                    />
+                    <ConfidenceField
+                      info={rateConfidence[index]?.[key]}
+                      edited={String(rate[key] ?? "") !== String(originalRates[index]?.[key] ?? "")}
+                    >
+                      <input
+                        aria-label={`${key} row ${index + 1}`}
+                        value={rate[key] ?? ""}
+                        onChange={(event) => updateRate(index, key, event.target.value)}
+                      />
+                    </ConfidenceField>
                   </td>
                 ))}
                 <td><button className="icon-button" onClick={() => removeRate(index)} title="Remove row">×</button></td>
@@ -209,7 +267,11 @@ function ReviewPanel({ result, jobId, onSaved }) {
               <span>{clause.clause_ref}</span>
               <small>{clause.clause_type.replaceAll("_", " ")} · page {clause.page}</small>
             </summary>
-            <p>{clause.clause_text}</p>
+            <div className="clause-evidence">
+              <ConfidenceField info={result.confidence?.clauses?.[index]?.clause_text}>
+                <p>{clause.clause_text}</p>
+              </ConfidenceField>
+            </div>
           </details>
         ))}
       </div>

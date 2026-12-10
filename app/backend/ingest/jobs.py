@@ -7,12 +7,14 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.backend.ingest.confidence import build_confidence
 from app.backend.ingest.extract import extract
-from app.backend.ingest.ocr import ocr_pdf
+from app.backend.ingest.ocr import ocr_document
 from app.backend.ingest.storage import store_pdf
 from app.backend.ingest.vendors import resolve_vendor_id
 
@@ -127,13 +129,25 @@ class IngestJobRunner:
             self._finish_stage(job_id, "storing", started)
 
             started = self._start_stage(job_id, "ocr")
-            pages = ocr_pdf(data)
+            document = ocr_document(data)
             self._finish_stage(job_id, "ocr", started)
 
             started = self._start_stage(job_id, "extracting")
-            extraction, warnings = extract(pages)
+            extraction, warnings = extract(document)
             extraction, vendor_warnings = resolve_vendor_id(extraction)
             warnings.extend(vendor_warnings)
+            confidence = build_confidence(extraction, document)
+            if not any(
+                block.confidence is not None
+                for page in document.pages for block in page.blocks
+            ):
+                warnings.append("OCR returned no usable block confidence scores; indicators are grey.")
+            elif not any(
+                item["score"] is not None
+                for row in [confidence["header"], *confidence["rates"], *confidence["clauses"]]
+                for item in row.values()
+            ):
+                warnings.append("No extracted fields have verified scored OCR evidence; indicators are grey.")
             self._finish_stage(job_id, "extracting", started)
 
             self._set_terminal(
@@ -143,7 +157,9 @@ class IngestJobRunner:
                     "storage_uri": storage_uri,
                     "extraction": extraction.model_dump(mode="json"),
                     "warnings": warnings,
-                    "pages": len(pages),
+                    "pages": len(document.pages),
+                    "confidence": confidence,
+                    "ocr": asdict(document),
                 },
             )
         except Exception as exc:

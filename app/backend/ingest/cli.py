@@ -20,7 +20,7 @@ def _print_extraction(
 ) -> None:
     header = extraction.header
     print("HEADER")
-    for name, value in header.model_dump().items():
+    for name, value in header.model_dump(exclude={"evidence"}).items():
         print(f"{name}: {value}")
 
     print("\nRATE TABLE")

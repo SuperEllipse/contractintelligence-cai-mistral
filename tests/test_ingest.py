@@ -10,6 +10,7 @@ from app.backend.ingest import ocr as ocr_module
 from app.backend.ingest import vendors as vendors_module
 from app.backend.ingest import write as write_module
 from app.backend.ingest.models import ContractExtraction, validation_warnings
+from app.backend.ingest.confidence import OCRDocument, OCRPage
 from app.backend.ingest.storage import storage_key
 
 
@@ -283,7 +284,9 @@ def test_job_runner_persists_ready_result(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         jobs_module, "store_pdf", lambda data, key: f"s3a://raw/{key}.pdf"
     )
-    monkeypatch.setattr(jobs_module, "ocr_pdf", lambda data: [(1, "markdown")])
+    monkeypatch.setattr(
+        jobs_module, "ocr_document", lambda data: OCRDocument([OCRPage(1, "markdown")])
+    )
     monkeypatch.setattr(
         jobs_module, "extract", lambda pages: (extraction, [])
     )
@@ -302,6 +305,8 @@ def test_job_runner_persists_ready_result(tmp_path, monkeypatch) -> None:
     assert job["stage"] == "ready"
     assert job["result"]["extraction"]["header"]["vendor_id"] == "V001"
     assert job["result"]["pages"] == 1
+    assert job["result"]["confidence"]["header"]["contract_ref"]["level"] == "unknown"
+    assert job["result"]["ocr"]["pages"][0]["page"] == 1
     assert set(job["timings"]) == {"storing", "ocr", "extracting"}
     assert all("seconds" in timing for timing in job["timings"].values())
     persisted = json.loads((tmp_path / f"{job_id}.json").read_text())

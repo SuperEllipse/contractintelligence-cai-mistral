@@ -257,6 +257,59 @@ Make sure the Application owner can write `CONTRACTS_RAW_PATH`. Restart after se
 data lake, and agent—to be healthy. Set `APP_PUBLIC_URL` to the Application's public
 base URL if preflight should check it.
 
+## OCR confidence indicators
+
+New uploads request OCR source blocks and block-level recognition confidence. The
+extraction includes page/block references and verbatim supporting quotes; the backend
+checks those references against the OCR result rather than accepting confidence invented
+by the extraction model. Header fields, rate cells, and clause text show a small left bar:
+
+- **Green:** source confidence at least 0.95.
+- **Orange:** source confidence at least 0.80 but below 0.95.
+- **Red:** source confidence below 0.80.
+- **Grey:** missing/unverified evidence, missing scores, governed vendor IDs, or edited values.
+
+The score is the lowest **average content confidence of the cited OCR blocks**, not a
+per-field correctness probability. Hover a bar for the score, source page/block, and
+supporting quote; the same description is available to assistive technology. Derived
+values are labeled **Derived** because recognizing source text does not validate a
+calculation or contract interpretation. Analyst edits are labeled **Edited** and their
+original field evidence is removed from the submitted extraction.
+
+Optional project variables `OCR_CONFIDENCE_ORANGE_THRESHOLD` and
+`OCR_CONFIDENCE_GREEN_THRESHOLD` override the defaults. They must satisfy
+`0 <= orange < green <= 1`; calibrate them against representative documents.
+The configured OCR model and endpoint must support `include_blocks=True` and
+`confidence_scores_granularity="block"` (documented for OCR 4+). Missing response scores
+produce grey indicators; a server that rejects these request parameters fails ingestion
+rather than silently pretending confidence is available.
+
+The ingestion job's `result` now includes `confidence` (header/rates/clauses) and `ocr`
+(resolved OCR model, page text, blocks, scores, and bounds). These are retained in the
+existing local `uploads/<job_id>.json` snapshots; protect those files as sensitive
+contract data. This change does not alter the Iceberg schema or replace ingestion with
+a workflow. The `single` and `split` extraction modes are both retained. Source markers
+are inserted into matching OCR text without sending a second copy of it within a request;
+unaligned blocks do not receive invented source links.
+
+### Manual confidence test
+
+1. Deploy the `ocr-confidence` branch and restart `contract-intel`; no additional packages
+   or database migrations are required.
+2. Upload a **new** sample PDF. Old jobs do not contain the new evidence metadata.
+3. Check header/rate bars and expand a clause. Hover a colored bar to inspect its source.
+4. Check that derived dates are labeled and the governed vendor ID is grey.
+5. Edit a value: its bar should become grey and show **Edited**. Remove a rate row:
+   remaining bars should stay associated with the correct rows.
+6. Confirm the extraction and verify the existing save behavior still works.
+7. If every bar is grey, inspect `result.ocr.pages[].blocks[].confidence` and
+   `result.confidence` in the upload job response to distinguish missing upstream scores
+   from missing/unverified extraction evidence. Do not share full contract responses
+   publicly.
+
+Offline coverage is provided in `tests/test_ocr_confidence.py`, but was not executed
+during implementation at the user's request.
+
 ## Demo runbook
 
 Run this immediately before every demo:

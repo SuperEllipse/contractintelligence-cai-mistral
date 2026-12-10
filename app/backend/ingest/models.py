@@ -14,7 +14,26 @@ class ExtractionModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ContractHeader(ExtractionModel):
+class SourceReference(ExtractionModel):
+    page: int = Field(ge=1, description="One-based OCR page number.")
+    block_id: str = Field(min_length=1, description="Exact SOURCE block identifier.")
+    quote: str = Field(min_length=1, description="Verbatim supporting text from that block.")
+
+
+class FieldEvidence(ExtractionModel):
+    field: str = Field(min_length=1, description="Field name on this header, rate, or clause.")
+    derived: bool = Field(description="True if the value was calculated or inferred, not transcribed.")
+    sources: list[SourceReference] = Field(description="Supporting OCR blocks; empty if unknown.")
+
+
+class EvidencedModel(ExtractionModel):
+    evidence: list[FieldEvidence] = Field(
+        default_factory=list,
+        description="Source evidence for each field. Never generate confidence scores.",
+    )
+
+
+class ContractHeader(EvidencedModel):
     contract_ref: str = Field(min_length=1)
     vendor_id: str = Field(min_length=1)
     vendor_name: str = Field(min_length=1)
@@ -26,7 +45,7 @@ class ContractHeader(ExtractionModel):
     payment_terms_days: int = Field(ge=0)
 
 
-class RateRow(ExtractionModel):
+class RateRow(EvidencedModel):
     contract_ref: str = Field(min_length=1)
     service_code: str = Field(min_length=1)
     description: str = Field(min_length=1)
@@ -37,7 +56,7 @@ class RateRow(ExtractionModel):
     clause_ref: str = Field(min_length=1)
 
 
-class Clause(ExtractionModel):
+class Clause(EvidencedModel):
     contract_ref: str = Field(min_length=1)
     clause_ref: str = Field(min_length=1)
     clause_type: str = Field(min_length=1)
