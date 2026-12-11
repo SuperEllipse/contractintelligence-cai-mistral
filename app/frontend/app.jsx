@@ -106,44 +106,38 @@ function ConfidenceField({ info, edited = false, resolved = false, children }) {
   const [showEvidence, setShowEvidence] = useState(false);
   const evidenceId = React.useId();
   const score = info?.score;
-  const scored = !edited && typeof score === "number" && Number.isFinite(score);
+  const scored = !edited && !resolved && typeof score === "number" && Number.isFinite(score);
   const level = scored && ["high", "medium", "low"].includes(info?.level)
     ? info.level : "unknown";
-  const pages = [...new Set((info?.sources || []).map((source) => source.page))];
-  const description = edited
-    ? "Edited by analyst; original OCR confidence does not apply to this value."
-    : resolved
-    ? "Vendor ID resolved from the vendor master in Iceberg, not copied from the PDF. No OCR score applies."
-    : [
-        scored ? `Source OCR confidence: ${(score * 100).toFixed(1)}% (${level}).` : "Source OCR confidence unavailable.",
-        info?.reason || "No verified OCR evidence.",
-        "This is the lowest confidence of the matched OCR words, not interpretation accuracy.",
-        pages.length ? `Source pages: ${pages.join(", ")}.` : "",
-        info?.derived ? "Derived value: supporting text confidence does not validate the calculation." : "",
-        ...(info?.sources || []).slice(0, 3).map((source) =>
-          `Page ${source.page}, ${source.block_id}: ${source.quote.slice(0, 180)}\n` +
-          (source.words || []).map((word) =>
-            `${word.text}: ${typeof word.confidence === "number" ? (word.confidence * 100).toFixed(1) + "%" : "unknown"}`
-          ).slice(0, 12).join(" · ")
-        ),
-      ].filter(Boolean).join("\n");
+  const description = [
+    `OCR confidence: ${scored ? (score * 100).toFixed(1) + "%" : "unavailable"}`,
+    ...(!edited && !resolved ? info?.sources || [] : []).map((source) =>
+      `Page ${source.page}: ${(source.words || []).map((word) => word.text.trim()).join(" ") || source.quote}`
+    ),
+  ].join("\n");
   return (
-    <div className="confidence-field">
+    <div
+      className="confidence-field"
+      onMouseEnter={() => ReactDOM.flushSync(() => setShowEvidence(true))}
+      onMouseLeave={(event) => {
+        if (!event.currentTarget.contains(document.activeElement)) setShowEvidence(false);
+      }}
+      onFocus={() => ReactDOM.flushSync(() => setShowEvidence(true))}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setShowEvidence(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setShowEvidence(false);
+      }}
+    >
       <i
         className={`confidence-bar ${level}`}
         role="button"
         aria-label="Show OCR evidence"
         aria-describedby={showEvidence ? evidenceId : undefined}
         tabIndex={0}
-        onMouseEnter={() => setShowEvidence(true)}
-        onMouseLeave={(event) => {
-          if (document.activeElement !== event.currentTarget) setShowEvidence(false);
-        }}
-        onFocus={() => setShowEvidence(true)}
-        onBlur={() => setShowEvidence(false)}
         onClick={() => setShowEvidence(true)}
         onKeyDown={(event) => {
-          if (event.key === "Escape") setShowEvidence(false);
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             setShowEvidence(true);
@@ -152,8 +146,7 @@ function ConfidenceField({ info, edited = false, resolved = false, children }) {
       />
       {showEvidence && ReactDOM.createPortal(
         <div id={evidenceId} className="confidence-tooltip" role="tooltip">
-          <strong>OCR evidence</strong>
-          <div>{description}</div>
+          {description}
         </div>,
         document.body
       )}
