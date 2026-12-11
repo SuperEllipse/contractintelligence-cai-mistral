@@ -102,7 +102,9 @@ function Steps({ job }) {
   );
 }
 
-function ConfidenceField({ info, edited = false, children }) {
+function ConfidenceField({ info, edited = false, resolved = false, children }) {
+  const [showEvidence, setShowEvidence] = useState(false);
+  const evidenceId = React.useId();
   const score = info?.score;
   const scored = !edited && typeof score === "number" && Number.isFinite(score);
   const level = scored && ["high", "medium", "low"].includes(info?.level)
@@ -110,6 +112,8 @@ function ConfidenceField({ info, edited = false, children }) {
   const pages = [...new Set((info?.sources || []).map((source) => source.page))];
   const description = edited
     ? "Edited by analyst; original OCR confidence does not apply to this value."
+    : resolved
+    ? "Vendor ID resolved from the vendor master in Iceberg, not copied from the PDF. No OCR score applies."
     : [
         scored ? `Source OCR confidence: ${(score * 100).toFixed(1)}% (${level}).` : "Source OCR confidence unavailable.",
         info?.reason || "No verified OCR evidence.",
@@ -125,10 +129,38 @@ function ConfidenceField({ info, edited = false, children }) {
       ].filter(Boolean).join("\n");
   return (
     <div className="confidence-field">
-      <i className={`confidence-bar ${level}`} role="img" aria-label={description} title={description} tabIndex={0} />
+      <i
+        className={`confidence-bar ${level}`}
+        role="button"
+        aria-label="Show OCR evidence"
+        aria-describedby={showEvidence ? evidenceId : undefined}
+        tabIndex={0}
+        onMouseEnter={() => setShowEvidence(true)}
+        onMouseLeave={(event) => {
+          if (document.activeElement !== event.currentTarget) setShowEvidence(false);
+        }}
+        onFocus={() => setShowEvidence(true)}
+        onBlur={() => setShowEvidence(false)}
+        onClick={() => setShowEvidence(true)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setShowEvidence(false);
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setShowEvidence(true);
+          }
+        }}
+      />
+      {showEvidence && ReactDOM.createPortal(
+        <div id={evidenceId} className="confidence-tooltip" role="tooltip">
+          <strong>OCR evidence</strong>
+          <div>{description}</div>
+        </div>,
+        document.body
+      )}
       <div className="confidence-value">
         {children}
         {edited ? <small className="confidence-note">Edited</small>
+          : resolved ? <small className="confidence-note">Resolved</small>
           : info?.derived && <small className="confidence-note">Derived</small>}
       </div>
     </div>
@@ -234,6 +266,7 @@ function ReviewPanel({ result, jobId, onSaved }) {
             <span>{key.replaceAll("_", " ")}</span>
             <ConfidenceField
               info={result.confidence?.header?.[key]}
+              resolved={key === "vendor_id" && result.confidence?.header?.[key]?.derived && !result.confidence?.header?.[key]?.sources?.length}
               edited={String(value ?? "") !== String(result.extraction.header[key] ?? "")}
             >
               <input value={value ?? ""} onChange={(event) => updateHeader(key, event.target.value)} />
