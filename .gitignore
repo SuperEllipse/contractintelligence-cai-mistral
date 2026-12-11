@@ -14,3 +14,6 @@ CURSOR_PROMPTS.md
 .pytest_cache/
 uploads/
 *.log
+debug/
+tests/
+TODO.md

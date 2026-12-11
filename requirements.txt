@@ -1,6 +1,9 @@
 # MCP and Mistral SDKs
 mcp==1.30.0
 mistralai==3.9.0
+mistralai-workflows==4.0.0
+# shortcut: Workflows 4.0.0 uses the old logging API; remove when it supports OTel 1.46+.
+opentelemetry-sdk==1.45.1
 
 # Cloudera and configuration
 impyla==0.24.0

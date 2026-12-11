@@ -15,7 +15,9 @@ async function api(path, options = {}) {
       typeof payload.detail === "string"
         ? payload.detail
         : JSON.stringify(payload.detail || payload);
-    throw new Error(detail || `Request failed (${response.status})`);
+    const error = new Error(detail || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -57,6 +59,7 @@ function Header({ health }) {
     mistral: "Mistral",
     data_lake: "Data lake",
     agent: "Agent",
+    ingestion: "Workflow",
   };
   return (
     <header className="topbar">
@@ -80,7 +83,7 @@ function Header({ health }) {
 }
 
 function Steps({ job }) {
-  const active = job?.stage || "";
+  const active = job?.stage === "saved" ? "ready" : job?.stage || "";
   const activeIndex = STAGES.findIndex(([key]) => key === active);
   return (
     <div className="steps">
@@ -161,6 +164,11 @@ function ConfidenceField({ info, edited = false, resolved = false, children }) {
 }
 
 function ReviewPanel({ result, jobId, onSaved }) {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [extraction, setExtraction] = useState(result.extraction);
   const [originalRates, setOriginalRates] = useState(result.extraction.rates);
   const [rateConfidence, setRateConfidence] = useState(result.confidence?.rates || []);
@@ -218,16 +226,25 @@ function ReviewPanel({ result, jobId, onSaved }) {
     setSaving(true);
     setError("");
     try {
-      const saved = await api(`contracts/${jobId}/confirm`, {
+      await api(`contracts/${jobId}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(extraction),
       });
-      onSaved(saved);
+      if (!mounted.current) return;
+      let job;
+      do {
+        if (job) await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        if (!mounted.current) return;
+        job = await api(`contracts/jobs/${jobId}`);
+        if (!mounted.current) return;
+        if (job.stage === "failed") throw new Error(job.error || "Workflow publication failed");
+      } while (job.stage !== "saved");
+      onSaved(job.saved, jobId);
     } catch (requestError) {
-      setError(requestError.message);
+      if (mounted.current) setError(requestError.message);
     } finally {
-      setSaving(false);
+      if (mounted.current) setSaving(false);
     }
   }
 
@@ -349,7 +366,8 @@ function ContractList({ refreshKey }) {
 
 function UploadPanel() {
   const [dragging, setDragging] = useState(false);
-  const [jobId, setJobId] = useState("");
+  const [jobId, setJobId] = useState(() => window.localStorage.getItem("contract-ingest-job") || "");
+  const activeJobId = useRef(jobId);
   const [job, setJob] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -358,7 +376,9 @@ function UploadPanel() {
   const input = useRef(null);
 
   async function upload(file) {
-    if (!file) return;
+    if (!file || uploading) return;
+    activeJobId.current = null;
+    setJobId("");
     setUploading(true);
     setError("");
     setSaved(null);
@@ -367,7 +387,9 @@ function UploadPanel() {
     form.append("file", file);
     try {
       const response = await api("contracts/upload", { method: "POST", body: form });
+      activeJobId.current = response.job_id;
       setJobId(response.job_id);
+      window.localStorage.setItem("contract-ingest-job", response.job_id);
       setJob({ stage: "storing", timings: {} });
     } catch (requestError) {
       setError(requestError.message);
@@ -383,13 +405,21 @@ function UploadPanel() {
     async function poll() {
       try {
         const current = await api(`contracts/jobs/${jobId}`);
-        if (cancelled) return;
+        if (cancelled || activeJobId.current !== jobId) return;
         setJob(current);
-        if (!["ready", "failed"].includes(current.stage)) {
+        setError("");
+        if (current.stage === "saved") {
+          savedContract(current.saved, jobId);
+        } else if (!["ready", "failed"].includes(current.stage)) {
           timer = window.setTimeout(poll, 2000);
         }
       } catch (requestError) {
-        if (!cancelled) setError(requestError.message);
+        if (!cancelled && activeJobId.current === jobId) {
+          setError(requestError.message);
+          if (![401, 403, 404].includes(requestError.status)) {
+            timer = window.setTimeout(poll, 2000);
+          }
+        }
       }
     }
     poll();
@@ -399,7 +429,8 @@ function UploadPanel() {
     };
   }, [jobId]);
 
-  function savedContract(result) {
+  function savedContract(result, completedJobId) {
+    if (activeJobId.current !== completedJobId) return;
     setSaved(result);
     setRefreshKey((value) => value + 1);
   }
@@ -436,7 +467,7 @@ function UploadPanel() {
           </div>
         )}
         {job?.stage === "ready" && !saved && (
-          <ReviewPanel result={job.result} jobId={jobId} onSaved={savedContract} />
+          <ReviewPanel key={jobId} result={job.result} jobId={jobId} onSaved={savedContract} />
         )}
       </div>
       <ContractList refreshKey={refreshKey} />

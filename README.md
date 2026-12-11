@@ -6,8 +6,9 @@ to compare invoices with those terms.
 
 ## Architecture
 
-The `contract-intel` Cloudera AI Application stores uploaded PDFs in the Ranger-governed
-data lake with `hdfs dfs`, sends the PDF to Mistral OCR, and uses Mistral Medium to
+The `contract-intel` Cloudera AI Application starts a durable Mistral ingestion workflow.
+Its Cloudera worker stores uploaded PDFs in the Ranger-governed data lake with `hdfs dfs`,
+sends the PDF to Mistral OCR, and uses Mistral Medium to
 extract structured headers, rate periods, and clauses. Confirmed data is written through
 Impala to Iceberg.
 
@@ -25,7 +26,7 @@ flowchart LR
 
     subgraph CAI["Cloudera AI Workbench"]
         APP["contract-intel Application<br/>React + FastAPI"]
-        INGEST["Ingestion job<br/>store → OCR → extract → review"]
+        INGEST["Ingestion worker<br/>store → OCR → extract → publish"]
         SEED["seed-data job<br/>vendors + invoice lines"]
         MCP["iceberg-mcp Application<br/>FastMCP: get_schema + execute_query"]
     end
@@ -42,10 +43,12 @@ flowchart LR
         EXTRACT["Mistral Medium<br/>structured extraction"]
         AGENT["Contract compliance agent<br/>Mistral Studio"]
         CONNECTOR["Custom MCP connector<br/>contracts_demo_mcp"]
+        WORKFLOW["Mistral Workflow<br/>durable stages + approval"]
     end
 
     BROWSER -->|"1 · Upload contract PDF"| APP
-    APP --> INGEST
+    APP -->|"Upload ID / status / approval"| WORKFLOW
+    WORKFLOW -->|"Activities"| INGEST
     INGEST -->|"2 · hdfs dfs -put<br/>workload identity"| GOVERN
     GOVERN --> RAW
     INGEST -->|"3 · PDF data URL"| OCR
@@ -74,13 +77,18 @@ The upper path ingests and governs contract data; the lower path answers questio
 copying Iceberg data into Mistral. Mistral receives only the document sent for OCR/extraction
 and the bounded SQL results returned through the MCP connector.
 
-The repository creates one no-Spark seed job and two Applications:
+The repository creates one no-Spark seed job and three Applications:
 
 - `seed-data`: PBJ Workbench, Python 3.12, Standard, no Spark add-on.
 - `iceberg-mcp`: PBJ Workbench, Python 3.12, Standard, no Spark add-on,
   unauthenticated Workbench route.
 - `contract-intel`: PBJ Workbench, Python 3.12, Standard, Spark 3.5.1 add-on,
   Workbench sign-in enabled. Spark itself is not used; its add-on supplies `hdfs`.
+- `contract-ingest-worker`: the same Spark-enabled runtime and Workbench sign-in;
+  runs Mistral Workflow activities in the shared project.
+
+Ingestion now uses a durable Mistral Workflow. See [workflow deployment and recovery](docs/WORKFLOWS.md)
+and the [TODO list](docs/TODO.md).
 
 ## Prerequisites
 
@@ -96,6 +104,8 @@ The repository creates one no-Spark seed job and two Applications:
 5. A Mistral API key with the **Private and shared connectors** scope.
 6. Workbench Site Administration must permit unauthenticated Applications.
 7. A connector secret generated with `openssl rand -hex 32`.
+8. Mistral Workflows with SDK v4-compatible event routes, a persistent shared project,
+   and a unique `MISTRAL_INGEST_DEPLOYMENT` for the web app and its worker.
 
 ## Configuration
 
@@ -124,6 +134,7 @@ committed defaults.
 | `MISTRAL_EXTRACT_MODEL` | `mistral-medium-latest` | Extraction model |
 | `MISTRAL_EXTRACT_MODE` | `split` | Parallel header/rates and clauses extraction |
 | `MISTRAL_OCR_MODEL` | `mistral-ocr-latest` | OCR model |
+| `MISTRAL_INGEST_DEPLOYMENT` | empty | Required worker deployment name; identical on the web app and worker |
 | `CONTRACTS_RAW_PATH` | `s3a://go01-demo/user/<workload-user>/data/contracts-demo/raw/` | Writable PDF folder; replace the placeholder and keep the trailing slash |
 | `APP_PUBLIC_URL` | empty | Optional deployed app base URL checked by preflight |
 | `CDSW_APP_PORT` | platform supplied | Application listen port; do not set manually |
@@ -153,7 +164,8 @@ Real environment variables take precedence.
 2. Run `make install` in a session.
 3. Create and run job `seed-data` with script `seed/main.py`, PBJ Workbench,
    Python 3.12 Standard, and no Spark add-on.
-4. Create the two Applications exactly as described below.
+4. Create the MCP Application, the ingestion worker, and the web Application as described
+   below and in `docs/WORKFLOWS.md`. Start the worker before testing uploads.
 
 In either path, open a configured session and run:
 
@@ -252,57 +264,76 @@ Create Application `contract-intel`:
 - unauthenticated access: **OFF** (Workbench sign-in stays on)
 - resources: 2 vCPU and 4 GiB memory
 
-Make sure the Application owner can write `CONTRACTS_RAW_PATH`. Restart after setting
-`MISTRAL_AGENT_ID`. Open `/api/health` and require all four checks—Impala, Mistral,
-data lake, and agent—to be healthy. Set `APP_PUBLIC_URL` to the Application's public
+Make sure the worker owner can write `CONTRACTS_RAW_PATH` and access Impala. Start
+`contract-ingest-worker` as described in `docs/WORKFLOWS.md`; use the same deployment name
+on both Applications. Restart after setting `MISTRAL_AGENT_ID`. Open `/api/health` and
+require all five checks—Impala, Mistral, data lake, agent, and ingestion—to be healthy.
+Set `APP_PUBLIC_URL` to the Application's public
 base URL if preflight should check it.
 
 ## OCR confidence indicators
 
-New uploads request OCR source blocks and block-level recognition confidence. The
+New uploads request OCR word-level recognition confidence and original text offsets. The
 extraction includes page/block references and verbatim supporting quotes; the backend
 checks those references against the OCR result rather than accepting confidence invented
-by the extraction model. Header fields, rate cells, and clause text show a small left bar:
+by the extraction model. The schema requires exactly one evidence entry per field;
+incomplete evidence fails validation and uses the existing correction retry instead of
+silently defaulting to an empty list. Unsupported fields may explicitly have no sources
+and remain grey. Header fields, rate cells, and clause text show a small left bar:
 
 - **Green:** source confidence at least 0.95.
 - **Orange:** source confidence at least 0.80 but below 0.95.
 - **Red:** source confidence below 0.80.
 - **Grey:** missing/unverified evidence, missing scores, governed vendor IDs, or edited values.
 
-The score is the lowest **average content confidence of the cited OCR blocks**, not a
-per-field correctness probability. Hover a bar for the score, source page/block, and
-supporting quote; the same description is available to assistive technology. Derived
+The score is the **lowest confidence of the words matching the actual field value**
+inside its cited quote, not a per-field correctness probability. Blocks identify source
+locations only; their average scores are not used. Copied values must occur uniquely
+within the quote, with numeric formatting and common English date formats normalized.
+Ambiguous values, incomplete word coverage, and missing word scores stay grey. Hover or
+focus the field (or click its bar) for an immediate evidence panel containing only the
+OCR confidence percentage and matched source words with their page numbers; press
+Escape to dismiss it. The panel is
+rendered outside scrollable tables so it is not clipped;
+the same description is available to assistive technology. Derived
 values are labeled **Derived** because recognizing source text does not validate a
-calculation or contract interpretation. Analyst edits are labeled **Edited** and their
-original field evidence is removed from the submitted extraction.
+calculation or contract interpretation; their score covers the cited input words instead
+of a value that may not be printed. Clause-text confidence requires the concatenated
+citations to match the extracted text, then scores those cited words. Analyst edits are labeled **Edited** and their
+original source references are cleared from that field's evidence before confirmation.
+Vendor IDs looked up in the vendor master are labeled **Resolved**, not **Derived**.
 
 Optional project variables `OCR_CONFIDENCE_ORANGE_THRESHOLD` and
 `OCR_CONFIDENCE_GREEN_THRESHOLD` override the defaults. They must satisfy
-`0 <= orange < green <= 1`; calibrate them against representative documents.
+`0 <= orange < green <= 1`; the existing defaults are not calibrated for word scores.
+Calibrate them against representative documents.
 The configured OCR model and endpoint must support `include_blocks=True` and
-`confidence_scores_granularity="block"` (documented for OCR 4+). Missing response scores
+`confidence_scores_granularity="word"`. Missing response scores
 produce grey indicators; a server that rejects these request parameters fails ingestion
 rather than silently pretending confidence is available.
 
-The ingestion job's `result` now includes `confidence` (header/rates/clauses) and `ocr`
-(resolved OCR model, page text, blocks, scores, and bounds). These are retained in the
-existing local `uploads/<job_id>.json` snapshots; protect those files as sensitive
-contract data. This change does not alter the Iceberg schema or replace ingestion with
-a workflow. The `single` and `split` extraction modes are both retained. Source markers
+The ingestion job's `result` includes `confidence` (header/rates/clauses with matched
+words and offsets) and `ocr_model`. Full page text and word scores are stored in local
+workflow checkpoints (or the debug script's output), not returned in the app job result.
+Cited excerpts and source bounds are retained in content-addressed review artifacts under
+`uploads/`; protect those files as sensitive contract data. Workflow orchestration now
+replaces the local ingestion thread pool without changing the Iceberg schema.
+The `single` and `split` extraction modes are both retained. Source markers
 are inserted into matching OCR text without sending a second copy of it within a request;
 unaligned blocks do not receive invented source links.
 
 ### Manual confidence test
 
-1. Deploy the `ocr-confidence` branch and restart `contract-intel`; no additional packages
-   or database migrations are required.
+1. Deploy this branch, install the updated requirements, and start the ingestion worker
+   before restarting `contract-intel`; no database migration is required.
 2. Upload a **new** sample PDF. Old jobs do not contain the new evidence metadata.
 3. Check header/rate bars and expand a clause. Hover a colored bar to inspect its source.
 4. Check that derived dates are labeled and the governed vendor ID is grey.
 5. Edit a value: its bar should become grey and show **Edited**. Remove a rate row:
    remaining bars should stay associated with the correct rows.
 6. Confirm the extraction and verify the existing save behavior still works.
-7. If every bar is grey, inspect `result.ocr.pages[].blocks[].confidence` and
+7. If every bar is grey, inspect `ocr.pages[].words[]` in the local
+   `uploads/ocr-debug.json` debug artifact and
    `result.confidence` in the upload job response to distinguish missing upstream scores
    from missing/unverified extraction evidence. Do not share full contract responses
    publicly.

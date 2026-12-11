@@ -19,9 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.backend.ask_jobs import AskJobRunner
-from app.backend.ingest.jobs import IngestJobRunner
+from app.backend.ingest.jobs import ApprovalConflict, IngestWorkflowClient
 from app.backend.ingest.models import ContractExtraction
-from app.backend.ingest.write import save
 from common.config import get_settings
 from common.impala import query
 from common.mistral_client import get_client
@@ -215,6 +214,10 @@ def _health_agent() -> str:
     return f"configured ({_find_agent_id()})"
 
 
+def _health_ingestion() -> str:
+    return app.state.ingest_jobs.health()
+
+
 def _check_health(name: str, check: Any) -> tuple[str, dict[str, Any]]:
     started = time.perf_counter()
     try:
@@ -228,7 +231,7 @@ def _check_health(name: str, check: Any) -> tuple[str, dict[str, Any]]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.ingest_jobs = IngestJobRunner()
+    app.state.ingest_jobs = IngestWorkflowClient()
     app.state.ask_jobs = AskJobRunner(_ask_worker)
     yield
     app.state.ingest_jobs.shutdown()
@@ -245,6 +248,7 @@ async def health() -> dict[str, dict[str, Any]]:
         "mistral": _health_mistral,
         "data_lake": _health_data_lake,
         "agent": _health_agent,
+        "ingestion": _health_ingestion,
     }
     results = await asyncio.gather(
         *[
@@ -279,46 +283,39 @@ async def upload_contract(file: UploadFile = File(...)) -> dict[str, str]:
     if not data.startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="Uploaded file is not a PDF")
     try:
-        job_id = app.state.ingest_jobs.submit(data)
+        job_id = await asyncio.to_thread(app.state.ingest_jobs.submit, data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"job_id": job_id}
 
 
 @app.get("/api/contracts/jobs/{job_id}")
 async def contract_job(job_id: str) -> dict[str, Any]:
-    job = app.state.ingest_jobs.get(job_id)
+    try:
+        job = await asyncio.to_thread(app.state.ingest_jobs.get, job_id)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Workflow status unavailable; check worker and project artifacts") from exc
     if job is None:
         raise HTTPException(status_code=404, detail="Ingestion job not found")
     return job
 
 
-@app.post("/api/contracts/{job_id}/confirm")
+@app.post("/api/contracts/{job_id}/confirm", status_code=202)
 async def confirm_contract(
     job_id: str, extraction: ContractExtraction
 ) -> dict[str, Any]:
-    job = app.state.ingest_jobs.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Ingestion job not found")
-    if job["stage"] != "ready":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Ingestion job is {job['stage']!r}, not ready",
-        )
     try:
-        result = await asyncio.to_thread(
-            save,
-            extraction,
-            job["result"]["storage_uri"],
-            get_settings().mistral_extract_model,
+        return await asyncio.to_thread(
+            app.state.ingest_jobs.confirm, job_id, extraction,
         )
-        return {
-            **result,
-            "extraction": result["extraction"].model_dump(mode="json"),
-        }
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Ingestion job not found") from exc
+    except ApprovalConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
-        LOGGER.exception("Contract confirmation failed for job %s", job_id)
-        raise HTTPException(status_code=502, detail=f"Save failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail="Approval submission failed; retry the same approval or check Studio") from exc
 
 
 @app.post("/api/ask", status_code=202)

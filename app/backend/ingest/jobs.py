@@ -1,177 +1,133 @@
-"""Background contract-ingestion jobs for the upload API."""
+"""Proxy-safe client for durable Mistral ingestion executions."""
 
 from __future__ import annotations
 
-import json
-import threading
-import time
+import os
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-from app.backend.ingest.confidence import build_confidence
-from app.backend.ingest.extract import extract
-from app.backend.ingest.ocr import ocr_document
-from app.backend.ingest.storage import store_pdf
-from app.backend.ingest.vendors import resolve_vendor_id
+import httpx
 
-TERMINAL_STAGES = {"ready", "failed"}
+from app.backend.ingest import artifacts
+from app.backend.ingest.models import ContractExtraction
+from common.config import ConfigurationError, get_settings
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+class ApprovalConflict(ValueError):
+    """An approval is not ready or conflicts with the accepted approval."""
 
 
-class IngestJobRunner:
-    """Run bounded ingestion work and expose JSON-safe job snapshots."""
-
-    def __init__(
-        self,
-        *,
-        uploads_dir: Path = Path("uploads"),
-        max_workers: int = 2,
-    ) -> None:
-        self.uploads_dir = uploads_dir
-        self.uploads_dir.mkdir(parents=True, exist_ok=True)
-        self._executor = ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix="contract-ingest",
+class IngestWorkflowClient:
+    def __init__(self, client: httpx.Client | None = None):
+        settings = get_settings()
+        if not settings.mistral_ingest_deployment:
+            raise ConfigurationError("MISTRAL_INGEST_DEPLOYMENT must identify the ingestion worker deployment")
+        if not settings.mistral_api_key:
+            raise ConfigurationError("MISTRAL_API_KEY is required for ingestion workflows")
+        self.deployment = settings.mistral_ingest_deployment
+        self.client = client or httpx.Client(
+            base_url=f"{settings.mistral_url.rstrip('/')}/v1/",
+            headers={"Authorization": f"Bearer {settings.mistral_api_key}"},
+            timeout=10,
         )
-        self._lock = threading.Lock()
-        self._jobs: dict[str, dict[str, Any]] = {}
-        self._futures: dict[str, Future[None]] = {}
-
-    def submit(self, data: bytes) -> str:
-        if not data:
-            raise ValueError("PDF data is empty")
-        job_id = uuid.uuid4().hex
-        now = _utc_now()
-        job = {
-            "job_id": job_id,
-            "stage": "storing",
-            "created_at": now,
-            "updated_at": now,
-            "timings": {"storing": {"started_at": now}},
-        }
-        with self._lock:
-            self._jobs[job_id] = job
-            self._persist(job)
-            self._futures[job_id] = self._executor.submit(
-                self._run, job_id, data
-            )
-        return job_id
-
-    def get(self, job_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            return json.loads(json.dumps(job)) if job is not None else None
-
-    def wait(self, job_id: str, timeout: float | None = None) -> dict[str, Any]:
-        with self._lock:
-            future = self._futures.get(job_id)
-        if future is None:
-            raise KeyError(job_id)
-        future.result(timeout=timeout)
-        result = self.get(job_id)
-        assert result is not None
-        return result
 
     def shutdown(self) -> None:
-        self._executor.shutdown(wait=True)
+        self.client.close()
 
-    def _finish_stage(self, job_id: str, stage: str, started: float) -> None:
-        now = _utc_now()
-        with self._lock:
-            job = self._jobs[job_id]
-            timing = job["timings"][stage]
-            timing["finished_at"] = now
-            timing["seconds"] = round(time.perf_counter() - started, 3)
-            job["updated_at"] = now
-            self._persist(job)
-
-    def _start_stage(self, job_id: str, stage: str) -> float:
-        now = _utc_now()
-        with self._lock:
-            job = self._jobs[job_id]
-            job["stage"] = stage
-            job["updated_at"] = now
-            job["timings"][stage] = {"started_at": now}
-            self._persist(job)
-        return time.perf_counter()
-
-    def _set_terminal(
-        self,
-        job_id: str,
-        stage: str,
-        *,
-        result: dict[str, Any] | None = None,
-        error: str | None = None,
-    ) -> None:
-        assert stage in TERMINAL_STAGES
-        now = _utc_now()
-        with self._lock:
-            job = self._jobs[job_id]
-            job["stage"] = stage
-            job["updated_at"] = now
-            if result is not None:
-                job["result"] = result
-            if error is not None:
-                job["error"] = error
-            self._persist(job)
-
-    def _run(self, job_id: str, data: bytes) -> None:
-        started = time.perf_counter()
+    def submit(self, data: bytes) -> str:
+        artifacts.validate_pdf(data)
+        upload_id = uuid.uuid4().hex
+        target = artifacts.artifact_path(upload_id, ".pdf")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as output:
+            os.chmod(target, 0o600)
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
         try:
-            storage_uri = store_pdf(data, job_id)
-            self._finish_stage(job_id, "storing", started)
-
-            started = self._start_stage(job_id, "ocr")
-            document = ocr_document(data)
-            self._finish_stage(job_id, "ocr", started)
-
-            started = self._start_stage(job_id, "extracting")
-            extraction, warnings = extract(document)
-            extraction, vendor_warnings = resolve_vendor_id(extraction)
-            warnings.extend(vendor_warnings)
-            confidence = build_confidence(extraction, document)
-            if not any(
-                word.confidence is not None
-                for page in document.pages for word in page.words
-            ):
-                warnings.append("OCR returned no usable aligned word confidence scores; indicators are grey.")
-            elif not any(
-                item["score"] is not None
-                for row in [confidence["header"], *confidence["rates"], *confidence["clauses"]]
-                for item in row.values()
-            ):
-                warnings.append("No extracted fields have verified scored OCR evidence; indicators are grey.")
-            self._finish_stage(job_id, "extracting", started)
-
-            self._set_terminal(
-                job_id,
-                "ready",
-                result={
-                    "storage_uri": storage_uri,
-                    "extraction": extraction.model_dump(mode="json"),
-                    "warnings": warnings,
-                    "pages": len(document.pages),
-                    "confidence": confidence,
-                    "ocr_model": document.model,
-                },
-            )
+            response = self.client.post(f"workflows/{artifacts.WORKFLOW_NAME}/execute", json={
+                "execution_id": upload_id,
+                "deployment_name": self.deployment,
+                "input": {"upload_id": upload_id},
+                "wait_for_result": False,
+            })
+            response.raise_for_status()
+            if response.json()["execution_id"] != upload_id:
+                raise ValueError("Workflow service returned an unexpected execution ID")
         except Exception as exc:
-            current = self.get(job_id)
-            if current is not None and current["stage"] not in TERMINAL_STAGES:
-                self._finish_stage(job_id, current["stage"], started)
-            self._set_terminal(job_id, "failed", error=str(exc))
+            # Submission may have succeeded remotely; never discard the source on an ambiguous failure.
+            raise RuntimeError(f"Could not confirm workflow submission {upload_id}; source retained, check Studio") from exc
+        return upload_id
 
-    def _persist(self, job: dict[str, Any]) -> None:
-        path = self.uploads_dir / f"{job['job_id']}.json"
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(
-            json.dumps(job, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-        temporary.replace(path)
+    def _execution(self, job_id: str) -> dict[str, Any] | None:
+        if not artifacts.UPLOAD_ID.fullmatch(job_id):
+            return None
+        response = self.client.get(f"workflows/executions/{job_id}")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        execution = response.json()
+        if execution.get("workflow_name") != artifacts.WORKFLOW_NAME or execution.get("deployment_name") != self.deployment:
+            return None
+        return execution
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        execution = self._execution(job_id)
+        if execution is None:
+            return None
+        status = execution["status"]
+        if status == "COMPLETED":
+            result = execution.get("result")
+            # Workflows SDK v4 wraps a dict entrypoint return in {"result": ...}.
+            snapshot = result.get("result") if isinstance(result, dict) else None
+            if not isinstance(snapshot, dict) or snapshot.get("stage") not in {"saved", "failed"}:
+                raise RuntimeError("Workflow completed without a status snapshot")
+        elif status in {"FAILED", "CANCELED", "TIMED_OUT", "TERMINATED"}:
+            snapshot = {"stage": "failed", "error": f"Workflow {status.lower()}; inspect its execution in Studio"}
+        else:
+            response = self.client.post(f"workflows/executions/{job_id}/queries", json={"name": "get_status"})
+            if response.status_code in {404, 409}:
+                snapshot = {"stage": "queued", "timings": {}}
+            else:
+                response.raise_for_status()
+                snapshot = response.json()["result"]
+        if not isinstance(snapshot, dict):
+            raise RuntimeError("Workflow status must be a JSON object")
+        if snapshot.get("upload_id", job_id) != job_id:
+            raise RuntimeError("Workflow artifact identity does not match the execution")
+        job = {"job_id": job_id, "created_at": execution.get("start_time"), "timings": {}, **snapshot}
+        if snapshot.get("review_available"):
+            job["result"] = artifacts.read_json(job_id, ".review.json", snapshot["review_digest"])
+        if snapshot.get("stage") == "saved":
+            receipt = artifacts.read_json(job_id, ".saved.json")
+            job["saved"] = {key: value for key, value in receipt.items() if key != "approval_fingerprint"}
+        return job
+
+    def confirm(self, job_id: str, extraction: ContractExtraction) -> dict[str, str]:
+        job = self.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        data = extraction.model_dump(mode="json")
+        if job["stage"] == "saved":
+            receipt = artifacts.read_json(job_id, ".saved.json")
+            if receipt["approval_fingerprint"] != artifacts.approval_fingerprint(data):
+                raise ApprovalConflict("This upload was saved with a different approval")
+            return {"job_id": job_id, "stage": "saved"}
+        if job["stage"] not in {"ready", "publishing"}:
+            raise ApprovalConflict(f"Ingestion is {job['stage']!r}, not ready for approval")
+        response = self.client.post(f"workflows/executions/{job_id}/updates", json={
+            "name": "approve", "input": {"data": data},
+        })
+        response.raise_for_status()
+        result = response.json()["result"]
+        if not result["accepted"]:
+            raise ApprovalConflict(result.get("error", "Approval rejected"))
+        return {"job_id": job_id, "stage": result["stage"]}
+
+    def health(self) -> str:
+        response = self.client.get(f"workflows/deployments/{self.deployment}")
+        response.raise_for_status()
+        if response.json().get("active_worker_count", 0) < 1:
+            raise RuntimeError("No active ingestion worker; start contract-ingest-worker")
+        self.client.get(f"workflows/{artifacts.WORKFLOW_NAME}").raise_for_status()
+        return f"active deployment ({self.deployment})"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Literal
@@ -47,6 +48,7 @@ class Settings:
     mistral_extract_model: str
     mistral_extract_mode: str
     mistral_ocr_model: str
+    mistral_ingest_deployment: str | None
     contracts_raw_path: str | None
     ocr_confidence_orange_threshold: float
     ocr_confidence_green_threshold: float
@@ -92,10 +94,14 @@ _REQUIRED = {
         "MISTRAL_API_KEY",
         "CONTRACTS_RAW_PATH",
     ),
+    "worker": (
+        "IMPALA_HOST", "IMPALA_WRITER_USER", "IMPALA_WRITER_PASSWORD",
+        "MISTRAL_API_KEY", "CONTRACTS_RAW_PATH", "MISTRAL_INGEST_DEPLOYMENT",
+    ),
 }
 
 
-def missing_vars(component: Literal["seed", "mcp", "agent", "app"]) -> list[str]:
+def missing_vars(component: Literal["seed", "mcp", "agent", "app", "worker"]) -> list[str]:
     """Return required variables that are absent for a component."""
     return [name for name in _REQUIRED[component] if not os.getenv(name)]
 
@@ -132,13 +138,18 @@ def get_settings() -> Settings:
         env_name = field.name.upper()
         values[field.name] = os.getenv(env_name, _DEFAULTS.get(env_name)) or None
     settings = Settings(**values)  # type: ignore[arg-type]
+    if settings.mistral_ingest_deployment and (
+        not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", settings.mistral_ingest_deployment)
+        or settings.mistral_ingest_deployment in {".", ".."}
+    ):
+        raise ConfigurationError("MISTRAL_INGEST_DEPLOYMENT must be a valid deployment name")
     if settings.ocr_confidence_orange_threshold >= settings.ocr_confidence_green_threshold:
         raise ConfigurationError("OCR confidence orange threshold must be below green threshold")
     return settings
 
 
 def settings_for(
-    component: Literal["seed", "mcp", "agent", "app"],
+    component: Literal["seed", "mcp", "agent", "app", "worker"],
 ) -> Settings:
     """Return settings after validating only the named component's needs."""
     missing = missing_vars(component)
@@ -150,7 +161,7 @@ def settings_for(
     settings = get_settings()
     if component == "mcp" and len(settings.mcp_api_key or "") < 32:
         raise ConfigurationError("MCP_API_KEY must be at least 32 characters")
-    if component == "app" and not (settings.contracts_raw_path or "").endswith("/"):
+    if component in {"app", "worker"} and not (settings.contracts_raw_path or "").endswith("/"):
         raise ConfigurationError("CONTRACTS_RAW_PATH must end with '/'")
     if settings.mistral_extract_mode not in {"single", "split"}:
         raise ConfigurationError("MISTRAL_EXTRACT_MODE must be 'single' or 'split'")
