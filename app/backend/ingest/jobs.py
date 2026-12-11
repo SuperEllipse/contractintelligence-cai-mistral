@@ -113,31 +113,35 @@ class IngestWorkflowClient:
 
     def _pending_review(self, execution: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
         job_id = execution["execution_id"]
-        job = self.get(job_id)
-        if job is None:
+        metadata = self._execution(job_id)
+        if metadata is None:
             return "not_found_or_outside_deployment", None
-        if job.get("stage") == "queued":
+        if metadata["status"] in {"COMPLETED", "FAILED", "CANCELED", "TIMED_OUT", "TERMINATED"}:
+            return metadata["status"].lower(), None
+        snapshot = self._status(job_id)
+        if snapshot.get("stage") == "queued":
             raise RuntimeError("Workflow status is not yet available")
-        if job.get("stage") != "ready":
-            return job["stage"], None
-        header = job["result"]["extraction"]["header"]
+        if snapshot.get("stage") != "ready":
+            return snapshot["stage"], None
+        review = artifacts.read_json(job_id, ".review.json", snapshot["review_digest"])
+        header = review["extraction"]["header"]
         return "ready", {
             "job_id": job_id,
             "contract_ref": header["contract_ref"],
             "vendor_name": header["vendor_name"],
-            "created_at": job.get("created_at"),
+            "created_at": metadata.get("start_time"),
         }
 
     def pending_reviews(self, cursor: str | None = None) -> dict[str, Any]:
         params = {
             "workflow_identifier": artifacts.WORKFLOW_NAME,
             "deployment_name": self.deployment,
-            "status": "RUNNING",
             "page_size": 5,
             "order": "desc",
         }
         if cursor:
             params["next_page_token"] = cursor
+        # The run index may have blank status; use authoritative execution state instead.
         response = self.client.get("workflows/runs", params=params, timeout=5)
         response.raise_for_status()
         page = response.json()
