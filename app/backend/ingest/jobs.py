@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -85,12 +86,7 @@ class IngestWorkflowClient:
         elif status in {"FAILED", "CANCELED", "TIMED_OUT", "TERMINATED"}:
             snapshot = {"stage": "failed", "error": f"Workflow {status.lower()}; inspect its execution in Studio"}
         else:
-            response = self.client.post(f"workflows/executions/{job_id}/queries", json={"name": "get_status"})
-            if response.status_code in {404, 409}:
-                snapshot = {"stage": "queued", "timings": {}}
-            else:
-                response.raise_for_status()
-                snapshot = response.json()["result"]
+            snapshot = self._status(job_id)
         if not isinstance(snapshot, dict):
             raise RuntimeError("Workflow status must be a JSON object")
         if snapshot.get("upload_id", job_id) != job_id:
@@ -102,6 +98,67 @@ class IngestWorkflowClient:
             receipt = artifacts.read_json(job_id, ".saved.json")
             job["saved"] = {key: value for key, value in receipt.items() if key != "approval_fingerprint"}
         return job
+
+    def _status(self, job_id: str) -> dict[str, Any]:
+        response = self.client.post(f"workflows/executions/{job_id}/queries", json={"name": "get_status"})
+        if response.status_code in {404, 409}:
+            return {"stage": "queued", "timings": {}}
+        response.raise_for_status()
+        snapshot = response.json()["result"]
+        if not isinstance(snapshot, dict) or snapshot.get("upload_id", job_id) != job_id:
+            raise RuntimeError("Workflow returned invalid status or artifact identity")
+        return snapshot
+
+    def _pending_review(self, execution: dict[str, Any]) -> dict[str, Any] | None:
+        job_id = execution["execution_id"]
+        snapshot = self._status(job_id)
+        if snapshot.get("stage") == "queued":
+            raise RuntimeError("Workflow status is not yet available")
+        if snapshot.get("stage") != "ready":
+            return None
+        review = artifacts.read_json(job_id, ".review.json", snapshot["review_digest"])
+        header = review["extraction"]["header"]
+        return {
+            "job_id": job_id,
+            "contract_ref": header["contract_ref"],
+            "vendor_name": header["vendor_name"],
+            "created_at": execution.get("start_time"),
+        }
+
+    def pending_reviews(self, cursor: str | None = None) -> dict[str, Any]:
+        params = {
+            "workflow_identifier": artifacts.WORKFLOW_NAME,
+            "deployment_name": self.deployment,
+            "status": "RUNNING",
+            "page_size": 5,
+            "order": "desc",
+        }
+        if cursor:
+            params["next_page_token"] = cursor
+        response = self.client.get("workflows/runs", params=params)
+        response.raise_for_status()
+        page = response.json()
+        executions = {
+            run["execution_id"]: run for run in page["executions"]
+            if run.get("workflow_name") == artifacts.WORKFLOW_NAME
+            and run.get("deployment_name") == self.deployment
+            and run.get("status") == "RUNNING"
+            and isinstance(run.get("execution_id"), str)
+            and artifacts.UPLOAD_ID.fullmatch(run["execution_id"])
+        }
+        reviews = []
+        unavailable = 0
+        # One small page, checked in parallel, keeps worker queries below proxy timeouts.
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [executor.submit(self._pending_review, run) for run in executions.values()]
+            for future in futures:
+                try:
+                    review = future.result()
+                    if review is not None:
+                        reviews.append(review)
+                except Exception:
+                    unavailable += 1
+        return {"reviews": reviews, "next_cursor": page.get("next_page_token"), "unavailable": unavailable}
 
     def confirm(self, job_id: str, extraction: ContractExtraction) -> dict[str, str]:
         job = self.get(job_id)

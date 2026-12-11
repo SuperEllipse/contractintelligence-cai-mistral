@@ -272,6 +272,14 @@ async def contracts() -> list[dict[str, Any]]:
         raise HTTPException(status_code=502, detail=f"Impala query failed: {exc}") from exc
 
 
+@app.get("/api/contracts/pending")
+async def pending_reviews(cursor: str | None = None) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(app.state.ingest_jobs.pending_reviews, cursor)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Pending reviews unavailable; check workflow service and worker") from exc
+
+
 @app.post("/api/contracts/upload", status_code=202)
 async def upload_contract(file: UploadFile = File(...)) -> dict[str, str]:
     filename = file.filename or ""

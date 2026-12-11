@@ -157,6 +157,11 @@ td { padding: 5px; border-top: 1px solid var(--line); }
 .secondary { color: var(--brand); border-color: #a8c9bf; background: white; }
 
 .contract-list { padding: 19px; position: sticky; top: 18px; box-shadow: none; }
+.review-sidebar { display: grid; gap: 18px; align-content: start; }
+.review-sidebar .contract-list { position: static; }
+.pending-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pending-row > div { flex-direction: column; }
+.pending-reviews > .secondary { margin-top: 12px; }
 .contract-list > .subheading { margin-top: 0; }
 .contract-row { padding: 12px 0; border-top: 1px solid var(--line); }
 .contract-row div { display: flex; justify-content: space-between; gap: 10px; }

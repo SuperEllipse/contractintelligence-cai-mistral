@@ -364,6 +364,70 @@ function ContractList({ refreshKey }) {
   );
 }
 
+function PendingReviews({ refreshKey, selectedId, disabled, onSelect }) {
+  const [reviews, setReviews] = useState([]);
+  const [cursor, setCursor] = useState(null);
+  const [unavailable, setUnavailable] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  const generation = useRef(0);
+
+  async function fetchPage(nextCursor, request) {
+    setLoading(true);
+    setError("");
+    try {
+      const page = await api(`contracts/pending${nextCursor ? "?cursor=" + encodeURIComponent(nextCursor) : ""}`);
+      if (generation.current !== request) return;
+      setReviews((current) => [...new Map(
+        [...(nextCursor ? current : []), ...page.reviews].map((review) => [review.job_id, review])
+      ).values()]);
+      setCursor(page.next_cursor);
+      setUnavailable((current) => (nextCursor ? current : 0) + page.unavailable);
+    } catch (requestError) {
+      if (generation.current === request) setError(requestError.message);
+    } finally {
+      if (generation.current === request) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    const request = ++generation.current;
+    fetchPage(null, request);
+    return () => { generation.current += 1; };
+  }, [refreshKey, reload]);
+
+  return (
+    <section className="contract-list pending-reviews">
+      <div className="subheading">
+        <h3>Pending reviews</h3>
+        <button className="secondary" disabled={loading} onClick={() => setReload((value) => value + 1)}>Refresh</button>
+      </div>
+      <p className="muted">Shared project queue · waiting for validation</p>
+      {loading && <p className="muted" role="status">Checking workflows…</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {unavailable > 0 && <p className="muted" role="status">{unavailable} executions could not be checked. Refresh to retry.</p>}
+      {!loading && !error && unavailable === 0 && reviews.length === 0 && <p className="empty">No pending reviews on this page.</p>}
+      {reviews.map((review) => (
+        <div className="contract-row pending-row" key={review.job_id}>
+          <div>
+            <strong>{review.contract_ref}</strong>
+            <small>{review.vendor_name}</small>
+            {review.created_at && <small>{new Date(review.created_at).toLocaleString()}</small>}
+          </div>
+          <button
+            className="secondary"
+            disabled={disabled || review.job_id === selectedId}
+            aria-label={`Review ${review.contract_ref}`}
+            onClick={() => onSelect(review.job_id)}
+          >{review.job_id === selectedId ? "Open" : "Review"}</button>
+        </div>
+      ))}
+      {cursor && <button className="secondary" disabled={loading} onClick={() => fetchPage(cursor, generation.current)}>More executions</button>}
+    </section>
+  );
+}
+
 function UploadPanel() {
   const [dragging, setDragging] = useState(false);
   const [jobId, setJobId] = useState(() => window.localStorage.getItem("contract-ingest-job") || "");
@@ -374,6 +438,16 @@ function UploadPanel() {
   const [saved, setSaved] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const input = useRef(null);
+
+  function selectReview(id) {
+    if (uploading || id === activeJobId.current) return;
+    activeJobId.current = id;
+    setSaved(null);
+    setError("");
+    setJob(null);
+    setJobId(id);
+    window.localStorage.setItem("contract-ingest-job", id);
+  }
 
   async function upload(file) {
     if (!file || uploading) return;
@@ -410,6 +484,8 @@ function UploadPanel() {
         setError("");
         if (current.stage === "saved") {
           savedContract(current.saved, jobId);
+        } else if (current.stage === "ready") {
+          setRefreshKey((value) => value + 1);
         } else if (!["ready", "failed"].includes(current.stage)) {
           timer = window.setTimeout(poll, 2000);
         }
@@ -470,7 +546,10 @@ function UploadPanel() {
           <ReviewPanel key={jobId} result={job.result} jobId={jobId} onSaved={savedContract} />
         )}
       </div>
-      <ContractList refreshKey={refreshKey} />
+      <div className="review-sidebar">
+        <PendingReviews refreshKey={refreshKey} selectedId={jobId} disabled={uploading} onSelect={selectReview} />
+        <ContractList refreshKey={refreshKey} />
+      </div>
     </div>
   );
 }
