@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -13,6 +14,7 @@ from app.backend.ingest import artifacts
 from app.backend.ingest.models import ContractExtraction
 from common.config import ConfigurationError, get_settings
 
+LOGGER = logging.getLogger(__name__)
 
 class ApprovalConflict(ValueError):
     """An approval is not ready or conflicts with the accepted approval."""
@@ -111,18 +113,19 @@ class IngestWorkflowClient:
 
     def _pending_review(self, execution: dict[str, Any]) -> dict[str, Any] | None:
         job_id = execution["execution_id"]
-        snapshot = self._status(job_id)
-        if snapshot.get("stage") == "queued":
-            raise RuntimeError("Workflow status is not yet available")
-        if snapshot.get("stage") != "ready":
+        job = self.get(job_id)
+        if job is None:
             return None
-        review = artifacts.read_json(job_id, ".review.json", snapshot["review_digest"])
-        header = review["extraction"]["header"]
+        if job.get("stage") == "queued":
+            raise RuntimeError("Workflow status is not yet available")
+        if job.get("stage") != "ready":
+            return None
+        header = job["result"]["extraction"]["header"]
         return {
             "job_id": job_id,
             "contract_ref": header["contract_ref"],
             "vendor_name": header["vendor_name"],
-            "created_at": execution.get("start_time"),
+            "created_at": job.get("created_at"),
         }
 
     def pending_reviews(self, cursor: str | None = None) -> dict[str, Any]:
@@ -135,15 +138,12 @@ class IngestWorkflowClient:
         }
         if cursor:
             params["next_page_token"] = cursor
-        response = self.client.get("workflows/runs", params=params)
+        response = self.client.get("workflows/runs", params=params, timeout=5)
         response.raise_for_status()
         page = response.json()
         executions = {
             run["execution_id"]: run for run in page["executions"]
-            if run.get("workflow_name") == artifacts.WORKFLOW_NAME
-            and run.get("deployment_name") == self.deployment
-            and run.get("status") == "RUNNING"
-            and isinstance(run.get("execution_id"), str)
+            if isinstance(run.get("execution_id"), str)
             and artifacts.UPLOAD_ID.fullmatch(run["execution_id"])
         }
         reviews = []
@@ -158,6 +158,10 @@ class IngestWorkflowClient:
                         reviews.append(review)
                 except Exception:
                     unavailable += 1
+        LOGGER.info(
+            "Pending reviews: returned_runs=%d checked_ids=%d ready=%d unavailable=%d deployment=%s",
+            len(page["executions"]), len(executions), len(reviews), unavailable, self.deployment,
+        )
         return {"reviews": reviews, "next_cursor": page.get("next_page_token"), "unavailable": unavailable}
 
     def confirm(self, job_id: str, extraction: ContractExtraction) -> dict[str, str]:
