@@ -111,17 +111,17 @@ class IngestWorkflowClient:
             raise RuntimeError("Workflow returned invalid status or artifact identity")
         return snapshot
 
-    def _pending_review(self, execution: dict[str, Any]) -> dict[str, Any] | None:
+    def _pending_review(self, execution: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
         job_id = execution["execution_id"]
         job = self.get(job_id)
         if job is None:
-            return None
+            return "not_found_or_outside_deployment", None
         if job.get("stage") == "queued":
             raise RuntimeError("Workflow status is not yet available")
         if job.get("stage") != "ready":
-            return None
+            return job["stage"], None
         header = job["result"]["extraction"]["header"]
-        return {
+        return "ready", {
             "job_id": job_id,
             "contract_ref": header["contract_ref"],
             "vendor_name": header["vendor_name"],
@@ -148,12 +148,14 @@ class IngestWorkflowClient:
         }
         reviews = []
         unavailable = 0
+        stages: dict[str, int] = {}
         # One small page, checked in parallel, keeps worker queries below proxy timeouts.
         with ThreadPoolExecutor(max_workers=5) as executor:
             futures = [executor.submit(self._pending_review, run) for run in executions.values()]
             for future in futures:
                 try:
-                    review = future.result()
+                    stage, review = future.result()
+                    stages[stage] = stages.get(stage, 0) + 1
                     if review is not None:
                         reviews.append(review)
                 except Exception:
@@ -162,7 +164,19 @@ class IngestWorkflowClient:
             "Pending reviews: returned_runs=%d checked_ids=%d ready=%d unavailable=%d deployment=%s",
             len(page["executions"]), len(executions), len(reviews), unavailable, self.deployment,
         )
-        return {"reviews": reviews, "next_cursor": page.get("next_page_token"), "unavailable": unavailable}
+        return {
+            "reviews": reviews,
+            "next_cursor": page.get("next_page_token"),
+            "unavailable": unavailable,
+            "diagnostics": {
+                "api_host": self.client.base_url.host,
+                "workflow": artifacts.WORKFLOW_NAME,
+                "deployment": self.deployment,
+                "listed_runs": len(page["executions"]),
+                "checked_ids": len(executions),
+                "stages": stages,
+            },
+        }
 
     def confirm(self, job_id: str, extraction: ContractExtraction) -> dict[str, str]:
         job = self.get(job_id)
