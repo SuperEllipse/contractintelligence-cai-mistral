@@ -26,7 +26,7 @@ def meridian_payload(contract_ref: str = "MDS-MSA-2024-017") -> dict:
         ("MUD-LOG", "Mud logging", "day", "2520.00", "2025-07-01", "2026-06-30", "7.3 Escalation"),
         ("DR-MOB", "Mobilization", "lump sum", "450000.00", "2024-07-01", "2026-06-30", "7 Rates"),
     ]
-    return {
+    payload = {
         "header": {
             "contract_ref": contract_ref,
             "vendor_id": "V001",
@@ -61,6 +61,12 @@ def meridian_payload(contract_ref: str = "MDS-MSA-2024-017") -> dict:
             }
         ],
     }
+    for item in [payload["header"], *payload["rates"], *payload["clauses"]]:
+        item["evidence"] = [
+            {"field": field, "derived": False, "sources": []}
+            for field in item
+        ]
+    return payload
 
 
 def test_models_and_warnings() -> None:
@@ -138,16 +144,10 @@ def test_split_extract_merges_parallel_results(monkeypatch) -> None:
     assert complete_mock.call_count == 2
 
 
-def test_ocr_inlines_attached_table(monkeypatch) -> None:
+def test_ocr_preserves_inline_table_and_page_offsets(monkeypatch) -> None:
     page = SimpleNamespace(
         index=0,
-        markdown="Before\n\n[tbl-0.md](tbl-0.md)\n\nAfter",
-        tables=[
-            SimpleNamespace(
-                id="tbl-0.md",
-                content="| Code | Rate |\n| --- | --- |\n| DR-OPS | 36000 |",
-            )
-        ],
+        markdown="Before\n\n| Code | Rate |\n| --- | --- |\n| DR-OPS | 36000 |\n\nAfter",
     )
     process = Mock(return_value=SimpleNamespace(pages=[page]))
     client = SimpleNamespace(ocr=SimpleNamespace(process=process))
@@ -306,7 +306,8 @@ def test_job_runner_persists_ready_result(tmp_path, monkeypatch) -> None:
     assert job["result"]["extraction"]["header"]["vendor_id"] == "V001"
     assert job["result"]["pages"] == 1
     assert job["result"]["confidence"]["header"]["contract_ref"]["level"] == "unknown"
-    assert job["result"]["ocr"]["pages"][0]["page"] == 1
+    assert "ocr" not in job["result"]
+    assert "ocr_model" in job["result"]
     assert set(job["timings"]) == {"storing", "ocr", "extracting"}
     assert all("seconds" in timing for timing in job["timings"].values())
     persisted = json.loads((tmp_path / f"{job_id}.json").read_text())

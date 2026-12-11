@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.backend.ingest.extract import extract
 from app.backend.ingest.models import ContractExtraction
-from app.backend.ingest.ocr import ocr_pdf
+from app.backend.ingest.ocr import ocr_document
 from app.backend.ingest.storage import store_pdf
 from app.backend.ingest.write import save
 from common.config import get_settings
@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     timings = {"store": 0.0, "ocr": 0.0, "extract": 0.0, "write": 0.0}
     try:
         started = time.perf_counter()
-        pages = ocr_pdf(data)
+        pages = ocr_document(data)
         timings["ocr"] = time.perf_counter() - started
 
         started = time.perf_counter()

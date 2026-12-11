@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ExtractionModel(BaseModel):
@@ -28,9 +28,21 @@ class FieldEvidence(ExtractionModel):
 
 class EvidencedModel(ExtractionModel):
     evidence: list[FieldEvidence] = Field(
-        default_factory=list,
         description="Source evidence for each field. Never generate confidence scores.",
     )
+
+    @model_validator(mode="after")
+    def require_evidence_entry_for_each_field(self):
+        fields = set(type(self).model_fields) - {"evidence"}
+        supplied = [item.field for item in self.evidence]
+        if len(supplied) != len(set(supplied)) or set(supplied) != fields:
+            missing = sorted(fields - set(supplied))
+            unexpected = sorted(set(supplied) - fields)
+            raise ValueError(
+                "evidence must contain exactly one entry per data field "
+                f"(missing={missing}, unexpected={unexpected})"
+            )
+        return self
 
 
 class ContractHeader(EvidencedModel):

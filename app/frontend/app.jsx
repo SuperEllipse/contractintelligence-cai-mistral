@@ -113,11 +113,14 @@ function ConfidenceField({ info, edited = false, children }) {
     : [
         scored ? `Source OCR confidence: ${(score * 100).toFixed(1)}% (${level}).` : "Source OCR confidence unavailable.",
         info?.reason || "No verified OCR evidence.",
-        "This measures source-block recognition, not field accuracy or contract interpretation.",
+        "This is the lowest confidence of the matched OCR words, not interpretation accuracy.",
         pages.length ? `Source pages: ${pages.join(", ")}.` : "",
         info?.derived ? "Derived value: supporting text confidence does not validate the calculation." : "",
         ...(info?.sources || []).slice(0, 3).map((source) =>
-          `Page ${source.page}, ${source.block_id}: ${source.quote.slice(0, 180)}`
+          `Page ${source.page}, ${source.block_id}: ${source.quote.slice(0, 180)}\n` +
+          (source.words || []).map((word) =>
+            `${word.text}: ${typeof word.confidence === "number" ? (word.confidence * 100).toFixed(1) + "%" : "unknown"}`
+          ).slice(0, 12).join(" · ")
         ),
       ].filter(Boolean).join("\n");
   return (
@@ -146,7 +149,14 @@ function ReviewPanel({ result, jobId, onSaved }) {
       header: {
         ...current.header,
         [key]: value,
-        evidence: (current.header.evidence || []).filter((item) => item.field !== key),
+        evidence: [
+          ...(current.header.evidence || []).filter((item) => item.field !== key),
+          {
+            field: key,
+            derived: current.header.evidence?.find((item) => item.field === key)?.derived || false,
+            sources: [],
+          },
+        ],
       },
     }));
   }
@@ -157,7 +167,14 @@ function ReviewPanel({ result, jobId, onSaved }) {
       rates: current.rates.map((rate, rateIndex) =>
         rateIndex === index ? {
           ...rate, [key]: value,
-          evidence: (rate.evidence || []).filter((item) => item.field !== key),
+          evidence: [
+            ...(rate.evidence || []).filter((item) => item.field !== key),
+            {
+              field: key,
+              derived: rate.evidence?.find((item) => item.field === key)?.derived || false,
+              sources: [],
+            },
+          ],
         } : rate
       ),
     }));
@@ -209,7 +226,7 @@ function ReviewPanel({ result, jobId, onSaved }) {
         <span><i className="confidence-key medium" /> Review</span>
         <span><i className="confidence-key low" /> Low</span>
         <span><i className="confidence-key unknown" /> Unknown / edited</span>
-        <small>Source OCR recognition only · hover or focus a bar for evidence</small>
+        <small>Matched OCR words only · hover or focus a bar for evidence</small>
       </div>
       <div className="field-grid">
         {Object.entries(header).filter(([key]) => key !== "evidence").map(([key, value]) => (

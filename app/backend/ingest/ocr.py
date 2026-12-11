@@ -6,7 +6,7 @@ import base64
 import math
 from typing import Any
 
-from app.backend.ingest.confidence import OCRBlock, OCRDocument, OCRPage
+from app.backend.ingest.confidence import OCRBlock, OCRDocument, OCRPage, OCRWord
 from common.config import get_settings
 from common.mistral_client import get_client
 
@@ -26,21 +26,8 @@ def _score(value: Any) -> float | None:
     return score if math.isfinite(score) and 0 <= score <= 1 else None
 
 
-def _inline_tables(page: Any) -> str:
-    markdown = str(_field(page, "markdown"))
-    for table in _field(page, "tables") or []:
-        table_id = str(_field(table, "id"))
-        content = str(_field(table, "content"))
-        link = f"[{table_id}]({table_id})"
-        if link in markdown:
-            markdown = markdown.replace(link, content)
-        elif content not in markdown:
-            markdown += f"\n\n{content}"
-    return markdown
-
-
 def ocr_document(data: bytes) -> OCRDocument:
-    """Return OCR text, source blocks, bounds, and recognition confidence."""
+    """Preserve page Markdown and its word offsets; blocks only locate citations."""
     if not data:
         raise ValueError("PDF data is empty")
     settings = get_settings()
@@ -51,34 +38,51 @@ def ocr_document(data: bytes) -> OCRDocument:
             "type": "document_url",
             "document_url": f"data:application/pdf;base64,{encoded}",
         },
-        table_format="markdown",
+        table_format=None,
         include_image_base64=False,
         include_blocks=True,
-        confidence_scores_granularity="block",
+        confidence_scores_granularity="word",
     )
     pages: list[OCRPage] = []
     for page in _field(response, "pages"):
         index = int(_field(page, "index"))
+        markdown = _field(page, "markdown")
+        if not isinstance(markdown, str):
+            raise ValueError("Mistral OCR page has no markdown text")
+        words: list[OCRWord] = []
+        scores = _field(page, "confidence_scores")
+        for word in _field(scores, "word_confidence_scores") or []:
+            text = _field(word, "text")
+            start = _field(word, "start_index")
+            if (
+                not isinstance(text, str) or not text.strip()
+                or not isinstance(start, int) or isinstance(start, bool) or start < 0
+                or markdown[start:start + len(text)] != text
+            ):
+                continue
+            words.append(OCRWord(text, start, _score(_field(word, "confidence"))))
         blocks: list[OCRBlock] = []
+        cursor = 0
         for block_index, block in enumerate(_field(page, "blocks") or []):
             content = _field(block, "content")
             if not isinstance(content, str) or not content.strip():
                 continue
-            scores = _field(block, "confidence_scores")
+            start = markdown.find(content, cursor)
+            if start >= 0:
+                cursor = start + len(content)
             bounds = {}
             for key in ("top_left_x", "top_left_y", "bottom_right_x", "bottom_right_y"):
                 coordinate = _field(block, key)
-                if isinstance(coordinate, (int, float)) and math.isfinite(coordinate):
+                if isinstance(coordinate, (int, float)) and not isinstance(coordinate, bool) and math.isfinite(coordinate):
                     bounds[key] = float(coordinate)
             blocks.append(OCRBlock(
                 page=index + 1,
                 block_id=f"p{index + 1}-b{block_index + 1}",
                 content=content,
-                confidence=_score(_field(scores, "average_content_confidence_score")),
-                minimum_confidence=_score(_field(scores, "minimum_content_confidence_score")),
+                start_index=start if start >= 0 else None,
                 bounds=bounds,
             ))
-        pages.append(OCRPage(index + 1, _inline_tables(page), blocks))
+        pages.append(OCRPage(index + 1, markdown, blocks, words))
     if not pages:
         raise ValueError("Mistral OCR returned no pages")
     return OCRDocument(pages, _field(response, "model"))

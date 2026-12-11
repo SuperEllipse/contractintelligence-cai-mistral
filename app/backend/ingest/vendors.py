@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.backend.ingest.models import ContractExtraction
+from app.backend.ingest.models import ContractExtraction, FieldEvidence
 from common.impala import query
 
 
@@ -32,10 +32,10 @@ def resolve_vendor_id(
     resolved = extraction.model_copy(deep=True)
     if len(candidates) == 1:
         resolved.header.vendor_id = str(candidates[0]["vendor_id"])
-        # Governed vendor identity is not a transcribed OCR field.
+        # Governed vendor identity is resolved from Iceberg, not OCR.
         resolved.header.evidence = [
             item for item in resolved.header.evidence if item.field != "vendor_id"
-        ]
+        ] + [FieldEvidence(field="vendor_id", derived=True, sources=[])]
         return resolved, []
 
     reason = "no match" if not candidates else f"{len(candidates)} {match_type} matches"

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -7,6 +8,12 @@ from fastapi.testclient import TestClient
 from app.backend import main
 from app.backend.ask_jobs import AskJobRunner
 from tests.test_ingest import meridian_payload
+
+
+def test_frontend_path_points_to_project_directory() -> None:
+    root = Path(__file__).resolve().parents[1]
+    assert main.FRONTEND == root / "app" / "frontend"
+    assert (main.FRONTEND / "index.html").is_file()
 
 
 class FakeJobs:

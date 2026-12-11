@@ -7,7 +7,6 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -138,10 +137,10 @@ class IngestJobRunner:
             warnings.extend(vendor_warnings)
             confidence = build_confidence(extraction, document)
             if not any(
-                block.confidence is not None
-                for page in document.pages for block in page.blocks
+                word.confidence is not None
+                for page in document.pages for word in page.words
             ):
-                warnings.append("OCR returned no usable block confidence scores; indicators are grey.")
+                warnings.append("OCR returned no usable aligned word confidence scores; indicators are grey.")
             elif not any(
                 item["score"] is not None
                 for row in [confidence["header"], *confidence["rates"], *confidence["clauses"]]
@@ -159,7 +158,7 @@ class IngestJobRunner:
                     "warnings": warnings,
                     "pages": len(document.pages),
                     "confidence": confidence,
-                    "ocr": asdict(document),
+                    "ocr_model": document.model,
                 },
             )
         except Exception as exc:
